@@ -168,7 +168,8 @@ try {
     Assert-VolumeHealthy $letter
 
     Write-Host '== 8. Nach hinten verschieben mit simuliertem Absturz und Fortsetzen'
-    $target = $start + 500 * $MiB
+    # 300 MB shift < 400 MB size: source and destination overlap during the crash.
+    $target = $start + 300 * $MiB
     $env:PARTFERRY_TEST_MODE = '1'
     $env:PARTFERRY_TEST_CRASH_AFTER = "$(150 * $MiB)"
     try {
