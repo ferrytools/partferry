@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{compute_logical_unallocated, compute_unallocated, Disk, Partition, PartitionRole, PartitionStyle};
 use crate::model::{PendingChange, Region, MIB};
-use crate::types::{GPT_BASIC_DATA, GPT_EFI_SYSTEM};
+use crate::types::{GPT_BASIC_DATA, GPT_EFI_SYSTEM, GPT_MS_RESERVED};
 
 pub const GIB: u64 = 1024 * MIB;
 /// Windows refuses to format FAT32 volumes above 32 GiB. A custom formatter
@@ -20,6 +20,8 @@ pub const NTFS_MIN: u64 = 8 * MIB;
 /// Safety margin on top of the used space when shrinking.
 pub const SHRINK_MARGIN: u64 = 64 * MIB;
 const GPT_MAX_ENTRIES: usize = 128;
+/// End of the MSR partition Windows creates when initializing a GPT disk.
+const MSR_END: u64 = 16 * MIB;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -317,7 +319,25 @@ fn initialize(disk: &mut Disk, style: PartitionStyle) -> StepResult {
     };
     disk.style = style;
     disk.disk_id = None;
-    Ok((format!("Datenträger {} als {name} initialisieren", disk.number.unwrap_or(0)), warnings))
+    let mut desc = format!("Datenträger {} als {name} initialisieren", disk.number.unwrap_or(0));
+    if style == PartitionStyle::Gpt {
+        // Windows (Storage API / Disk Management) creates a 16 MB MSR partition
+        // when initializing GPT; model it so later steps see the real free space.
+        let ss = u64::from(disk.sector_size.max(512));
+        let start = 34 * ss;
+        disk.partitions.push(Partition {
+            number: 1,
+            start_bytes: start,
+            size_bytes: MSR_END - start,
+            type_id: GPT_MS_RESERVED.to_string(),
+            type_name: "Microsoft Reserved".into(),
+            role: PartitionRole::MicrosoftReserved,
+            pending: Some(PendingChange::New),
+            ..Default::default()
+        });
+        desc.push_str(" (inkl. 16 MB MSR-Partition)");
+    }
+    Ok((desc, warnings))
 }
 
 fn create(
@@ -633,10 +653,10 @@ mod tests {
             vec![system_disk(), data_disk()],
             vec![
                 Operation::Initialize { disk: 1, style: PartitionStyle::Gpt },
-                create(1, 1, 1024, Some("ntfs")),
+                create(1, 16, 1024, Some("ntfs")),
                 Operation::Format {
                     disk: 1,
-                    start_bytes: MIB,
+                    start_bytes: 16 * MIB,
                     filesystem: "exFAT".into(),
                     label: Some("Daten".into()),
                 },
@@ -646,11 +666,12 @@ mod tests {
         assert_eq!(out.steps.len(), 3);
         let d = &out.disks[1];
         assert_eq!(d.style, PartitionStyle::Gpt);
-        let p = &d.partitions[0];
+        assert_eq!(d.partitions[0].role, PartitionRole::MicrosoftReserved, "Windows creates an MSR on GPT init");
+        let p = &d.partitions[1];
         assert_eq!(p.filesystem.as_deref(), Some("exFAT"));
         assert_eq!(p.pending, Some(PendingChange::New), "formatting a new partition keeps it 'new'");
         assert!(out.steps[2].warnings.is_empty(), "no data-loss warning for a new partition");
-        assert_eq!(d.unallocated[0].start_bytes, 1025 * MIB);
+        assert_eq!(d.unallocated[0].start_bytes, 1040 * MIB);
         assert_eq!(out.fingerprints.len(), 1);
     }
 
@@ -666,7 +687,7 @@ mod tests {
     #[test]
     fn fat32_limits() {
         let ops =
-            vec![Operation::Initialize { disk: 1, style: PartitionStyle::Gpt }, create(1, 1, 33 * 1024, Some("FAT32"))];
+            vec![Operation::Initialize { disk: 1, style: PartitionStyle::Gpt }, create(1, 16, 33 * 1024, Some("FAT32"))];
         let mut big = data_disk();
         big.size_bytes = 64 * GIB;
         let err = run(vec![big], ops).error.unwrap();
@@ -676,7 +697,7 @@ mod tests {
 
     #[test]
     fn labels_are_checked() {
-        let mut op = create(1, 1, 100, Some("FAT32"));
+        let mut op = create(1, 16, 100, Some("FAT32"));
         if let Operation::Create { label, .. } = &mut op {
             *label = Some("ZU LANGER NAME".into());
         }
@@ -704,6 +725,15 @@ mod tests {
             vec![Operation::Format { disk: 0, start_bytes: 117 * MIB, filesystem: "NTFS".into(), label: None }],
         );
         assert!(out.error.is_some());
+    }
+
+    #[test]
+    fn gpt_init_reserves_msr_space() {
+        let out = run(
+            vec![data_disk()],
+            vec![Operation::Initialize { disk: 1, style: PartitionStyle::Gpt }, create(1, 1, 100, None)],
+        );
+        assert!(out.error.unwrap().message.contains("nicht vollständig frei"));
     }
 
     #[test]
@@ -780,14 +810,14 @@ mod tests {
             vec![data_disk()],
             vec![
                 Operation::Initialize { disk: 1, style: PartitionStyle::Gpt },
-                create(1, 1, 500, Some("NTFS")),
-                Operation::Delete { disk: 1, start_bytes: MIB },
-                create(1, 1, 1000, Some("exFAT")),
+                create(1, 16, 500, Some("NTFS")),
+                Operation::Delete { disk: 1, start_bytes: 16 * MIB },
+                create(1, 16, 1000, Some("exFAT")),
             ],
         );
         assert!(out.error.is_none(), "{:?}", out.error);
         assert!(out.steps[2].warnings.is_empty());
-        assert_eq!(out.disks[0].partitions.len(), 1);
+        assert_eq!(out.disks[0].partitions.len(), 2);
     }
 
     #[test]
