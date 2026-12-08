@@ -74,6 +74,9 @@ Panics werden in der Engine abgefangen und als Fehler gemeldet.
 | `pf_enumerate_disks()` | alle Datenträger mit Partitionen und Volumes |
 | `pf_inspect_image(path)` | Partitionstabelle eines Disk-Images |
 | `pf_plan(input)` | Warteschlange simulieren und prüfen, Vorschau und Fingerprints |
+| `pf_move(input)` | Partition verschieben (Adminrechte, blockiert bis fertig) |
+| `pf_resume(path)` | unterbrochene Verschiebung fortsetzen |
+| `pf_journal(path)` | Journal lesen (Fortschritt, Fortsetzen-Hinweis; ohne Adminrechte) |
 | `pf_free_string(s)` | Speicher freigeben |
 
 ## Datenträger-Erkennung unter Windows
@@ -94,6 +97,31 @@ Der eigene GPT/MBR-Parser (`engine/src/table.rs`) wird für Images, Tests und k�
 Prüfung vor und nach jeder Schreiboperation verwendet. Er prüft CRCs, fällt bei defektem
 primärem GPT-Header auf den Backup-Header zurück und erkennt 512- und 4096-Byte-Sektoren.
 
+## Verschieben (Meilenstein 3)
+
+Partitionen werden absturzsicher verschoben (`engine/src/mover.rs`, `engine/src/windows_move.rs`):
+
+1. Volume sperren und aushängen; sind Dateien geöffnet, Abbruch ohne Änderung.
+2. Journal `%ProgramData%\Partferry\move-journal.json` schreiben, dann den Partitionstyp auf
+   eine eigene Kennung „Verschiebung läuft“ setzen (GPT `7A3D9F51-6C2E-4B8A-9E1D-50415254464D`,
+   MBR `0x7F`). Windows hängt die Partition dann weder während der Verschiebung noch nach einem
+   Absturz ein; auch chkdsk lässt sie in Ruhe.
+3. Kopieren mit drei Regeln, die ein Fortsetzen nach einem Stromausfall an jeder Stelle sicher
+   machen:
+   - **Richtung:** nach vorne von vorn nach hinten kopieren, nach hinten von hinten nach vorn;
+   - **Blockgröße ≤ Verschiebestrecke:** ein halb geschriebener Block zerstört nie seine eigene Quelle;
+   - **Checkpoint-Abstand ≤ Verschiebestrecke:** alle seit dem letzten Checkpoint wiederholten
+     Blöcke haben noch intakte Quelldaten.
+   Das Journal wird erst nach dem Flush der Daten aktualisiert (atomar per Umbenennen).
+4. Bootsektor-Feld „Hidden Sectors“ (NTFS, FAT32, jeweils inkl. Sicherungskopie) anpassen,
+   Tabelle mit neuer Position und ursprünglichem Typ schreiben, Journal löschen.
+5. Der Worker stellt Laufwerksbuchstaben wieder her. Bei der Wiederherstellungspartition des
+   Systemlaufwerks wird WinRE vorher mit `reagentc /disable` deaktiviert und danach wieder aktiviert.
+
+Die Unit-Tests simulieren Abstürze an jeder Blockgrenze, mit und ohne halb geschriebenen Block;
+jede der drei Regeln einzeln verletzt lässt sie fehlschlagen. Die CI verschiebt auf einer VHDX
+echte Daten (mit Prüfsummen und chkdsk), einmal mit simuliertem Absturz und Fortsetzen.
+
 ## Was online geht – und was nicht
 
 | Operation | Online | Hinweis |
@@ -101,7 +129,7 @@ primärem GPT-Header auf den Backup-Header zurück und erkennt 512- und 4096-Byt
 | NTFS verkleinern (auch C:) | ✅ | `FSCTL_SHRINK_VOLUME`; unverschiebbare Dateien (Pagefile, VSS, MFT-Zone) begrenzen |
 | NTFS vergrößern (auch C:) | ✅ | `FSCTL_EXTEND_VOLUME`, nur nach rechts in freien Platz |
 | Partition anlegen / löschen / formatieren | ✅ | FAT32 > 32 GB mit eigenem Formatter |
-| Datenpartition verschieben / kopieren | ✅ | Volume sperren und aushängen, Sektoren kopieren, Tabelle neu schreiben |
+| Datenpartition verschieben | ✅ | siehe oben; Kopieren folgt |
 | Wiederherstellungspartition verschieben | ✅ | `reagentc /disable`, verschieben, `reagentc /enable` |
 | Systempartition nach links vergrößern | ❌ | Startsektor von C: ändert sich → Boot-Modus |
 | Volumes mit gesperrten Dateien verschieben | ❌ | Boot-Modus |
@@ -112,7 +140,8 @@ primärem GPT-Header auf den Backup-Header zurück und erkennt 512- und 4096-Byt
 2. **Meilenstein 2 – Basisoperationen** ✅: Worker mit Adminrechten, Warteschlange mit Vorschau,
    initialisieren, anlegen, löschen, formatieren (NTFS, FAT32, exFAT), verkleinern, vergrößern;
    End-to-End-Tests gegen VHDX in der CI
-3. **Meilenstein 3 – Verschieben**: Datenpartitionen und Wiederherstellungspartition verschieben,
-   Journal für Unterbrechungssicherheit, Laufwerksbuchstaben und Bezeichnungen ändern
+3. **Meilenstein 3 – Verschieben** ✅: Datenpartitionen und Wiederherstellungspartition verschieben,
+   Journal mit Fortsetzen nach Unterbrechung
 4. **Meilenstein 4 – Boot-Modus**: native NT-Anwendung über `BootExecute`
-5. **Später**: weitere Dateisysteme (ext4 u. a.), MBR↔GPT-Konvertierung, Klonen
+5. **Später**: Laufwerksbuchstaben/Bezeichnungen ändern, Partitionen kopieren, logische
+   MBR-Partitionen, weitere Dateisysteme (ext4 u. a.), MBR↔GPT-Konvertierung, Klonen
