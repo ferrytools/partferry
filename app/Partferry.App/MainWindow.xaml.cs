@@ -21,7 +21,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Currently selected partition or free region (reference identity).</summary>
     private object? _selected;
     private Disk? _selectedDisk;
-    private readonly Dictionary<object, List<Control>> _selectables = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, List<Button>> _selectables = new(ReferenceEqualityComparer.Instance);
 
     public MainWindow()
     {
