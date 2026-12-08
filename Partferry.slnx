@@ -6,5 +6,6 @@
     <Project Path="app/Partferry.App/Partferry.App.csproj" />
     <Project Path="app/Partferry.Core/Partferry.Core.csproj" />
     <Project Path="app/Partferry.Core.Tests/Partferry.Core.Tests.csproj" />
+    <Project Path="app/Partferry.Worker/Partferry.Worker.csproj" />
   </Folder>
 </Solution>

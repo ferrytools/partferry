@@ -5,8 +5,8 @@
 
 Partferry ist Teil der [ferrytools](https://github.com/ferrytools) und Open Source (GPL-3.0).
 
-> ⚠️ **Frühe Entwicklungsphase.** Meilenstein 1 ist rein lesend: Partferry zeigt
-> Datenträger, Partitionen und freien Platz an, verändert aber nichts.
+> ⚠️ **Frühe Entwicklungsphase.** Partferry kann Datenträger initialisieren und Partitionen
+> anlegen, löschen, formatieren und in der Größe ändern. Bitte nur mit Backup verwenden.
 
 ## Ziele
 
@@ -24,8 +24,10 @@ Partferry ist Teil der [ferrytools](https://github.com/ferrytools) und Open Sour
 |---|---|
 | `engine/` | Rust-Engine: GPT/MBR, Windows-IOCTLs, Dateisystem-Erkennung, C-ABI (`partferry_engine.dll`), CLI `pfcli` |
 | `app/Partferry.Core/` | .NET-Anbindung an die Engine und Datenmodell |
-| `app/Partferry.App/` | WinUI-3-Oberfläche |
+| `app/Partferry.App/` | WinUI-3-Oberfläche (läuft ohne Adminrechte) |
+| `app/Partferry.Worker/` | Helfer mit Adminrechten, führt geplante Operationen aus |
 | `app/Partferry.Core.Tests/` | Tests für Modell und JSON-Schnittstelle |
+| `tests/` | End-to-End-Test gegen eine temporäre VHDX |
 | `docs/` | Architektur und Roadmap |
 
 Details: [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md)
@@ -50,6 +52,15 @@ dotnet build app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64
 ```
 
 Die Engine-Tests laufen auch unter Linux (`cargo test`), dort mit Images statt echter Datenträger.
+
+End-to-End-Test (PowerShell als Administrator, legt eine temporäre VHDX an und ändert nur diese):
+
+```powershell
+dotnet build app/Partferry.Worker/Partferry.Worker.csproj -c Release
+./tests/vhdx-integration.ps1 `
+  -Worker app/Partferry.Worker/bin/Release/net10.0-windows10.0.19041.0/win-x64/Partferry.Worker.exe `
+  -Pfcli engine/target/release/pfcli.exe
+```
 
 ## Sicherheit
 

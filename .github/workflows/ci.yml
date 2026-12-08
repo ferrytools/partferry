@@ -59,8 +59,23 @@ jobs:
       - name: Core tests
         run: dotnet test app/Partferry.Core.Tests/Partferry.Core.Tests.csproj -c Release
 
+      - name: Build worker
+        run: dotnet build app/Partferry.Worker/Partferry.Worker.csproj -c Release
+
+      - name: Integration test against a temporary VHDX (create, format, resize, delete)
+        run: >-
+          ./tests/vhdx-integration.ps1
+          -Worker app/Partferry.Worker/bin/Release/net10.0-windows10.0.19041.0/win-x64/Partferry.Worker.exe
+          -Pfcli engine/target/release/pfcli.exe
+
       - name: Build WinUI app
         run: dotnet build app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64
+
+      - name: Check that the worker ships with the app
+        run: |
+          $out = Get-ChildItem app/Partferry.App/bin/x64/Release -Recurse -Filter Partferry.Worker.exe | Select-Object -First 1
+          if (-not $out) { throw 'Partferry.Worker.exe fehlt im App-Ausgabeordner' }
+          Write-Host "gefunden: $($out.FullName)"
 
       - uses: actions/upload-artifact@v4
         with:
