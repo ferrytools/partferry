@@ -276,6 +276,11 @@ fn decode_layout(b: &[u8], disk_size: u64) -> (PartitionStyle, Option<String>, V
             let id = guid_to_string(&guid_at(b, LAYOUT_GPT_DISK_ID));
             (PartitionStyle::Gpt, Some(id), partitions, (usable_start, usable_end))
         }
+        // A never-initialized disk can be reported as MBR with signature 0 and
+        // no partitions; Windows itself always writes a signature on init.
+        STYLE_MBR if u32_at(b, LAYOUT_MBR_SIGNATURE) == 0 && partitions.is_empty() => {
+            (PartitionStyle::Raw, None, partitions, (0, disk_size))
+        }
         STYLE_MBR => {
             let sig = format!("0x{:08X}", u32_at(b, LAYOUT_MBR_SIGNATURE));
             // First usable byte is after the MBR sector; 1 MiB alignment is
@@ -553,6 +558,15 @@ mod tests {
             }
         }
         b
+    }
+
+    #[test]
+    fn empty_mbr_without_signature_is_raw() {
+        let mut b = vec![0u8; LAYOUT_ENTRIES + 4 * PART_SIZE];
+        b[LAYOUT_COUNT..8].copy_from_slice(&4u32.to_le_bytes());
+        let (style, id, parts, _) = decode_layout(&b, 1 << 30);
+        assert_eq!(style, PartitionStyle::Raw);
+        assert!(id.is_none() && parts.is_empty());
     }
 
     #[test]

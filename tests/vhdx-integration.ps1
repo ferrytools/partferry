@@ -69,7 +69,9 @@ try {
     Invoke-Diskpart @("create vdisk file=`"$vhd`" maximum=2048 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk')
     $script:diskNumber = (Get-DiskImage -ImagePath $vhd | Get-Disk).Number
     Write-Host "  Testdatenträger: $script:diskNumber"
-    Assert ((Get-TestDisk).style -eq 'raw') 'neuer Datenträger ist RAW'
+    $d = Get-TestDisk
+    Write-Host ($d | ConvertTo-Json -Depth 4)
+    Assert ($d.style -eq 'raw') "neuer Datenträger ist RAW (gemeldet: $($d.style))"
 
     Write-Host '== 1. Initialisieren'
     Invoke-Plan @(@{ op = 'initialize'; disk = $diskNumber; style = 'gpt' }) | Out-Null
