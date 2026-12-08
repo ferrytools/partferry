@@ -686,8 +686,10 @@ mod tests {
 
     #[test]
     fn fat32_limits() {
-        let ops =
-            vec![Operation::Initialize { disk: 1, style: PartitionStyle::Gpt }, create(1, 16, 33 * 1024, Some("FAT32"))];
+        let ops = vec![
+            Operation::Initialize { disk: 1, style: PartitionStyle::Gpt },
+            create(1, 16, 33 * 1024, Some("FAT32")),
+        ];
         let mut big = data_disk();
         big.size_bytes = 64 * GIB;
         let err = run(vec![big], ops).error.unwrap();
