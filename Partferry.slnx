@@ -1,0 +1,10 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/app/">
+    <Project Path="app/Partferry.App/Partferry.App.csproj" />
+    <Project Path="app/Partferry.Core/Partferry.Core.csproj" />
+    <Project Path="app/Partferry.Core.Tests/Partferry.Core.Tests.csproj" />
+  </Folder>
+</Solution>

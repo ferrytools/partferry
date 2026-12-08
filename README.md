@@ -1,1 +1,61 @@
-# partferry
+# Partferry
+
+**Ein Partitionsmanager für Windows wie GParted, der im laufenden Betrieb arbeitet.**
+*A GParted-like partition manager for Windows that works on the running system.*
+
+Partferry ist Teil der [ferrytools](https://github.com/ferrytools) und Open Source (GPL-3.0).
+
+> ⚠️ **Frühe Entwicklungsphase.** Meilenstein 1 ist rein lesend: Partferry zeigt
+> Datenträger, Partitionen und freien Platz an, verändert aber nichts.
+
+## Ziele
+
+- Native, moderne Oberfläche (WinUI 3, Fluent, Hell/Dunkel)
+- Alles, was Windows online erlaubt, **ohne Neustart**: Partitionen verkleinern,
+  vergrößern, anlegen, löschen und formatieren, Datenpartitionen verschieben,
+  die Wiederherstellungspartition aus dem Weg räumen
+- Wie bei GParted: Operationen erst sammeln, als Vorschau anzeigen, dann anwenden
+- Unterbrechungssicheres Verschieben mit Journal
+- Später: Boot-Modus für Operationen, die online nicht möglich sind (z. B. C: nach links vergrößern)
+
+## Aufbau
+
+| Ordner | Inhalt |
+|---|---|
+| `engine/` | Rust-Engine: GPT/MBR, Windows-IOCTLs, Dateisystem-Erkennung, C-ABI (`partferry_engine.dll`), CLI `pfcli` |
+| `app/Partferry.Core/` | .NET-Anbindung an die Engine und Datenmodell |
+| `app/Partferry.App/` | WinUI-3-Oberfläche |
+| `app/Partferry.Core.Tests/` | Tests für Modell und JSON-Schnittstelle |
+| `docs/` | Architektur und Roadmap |
+
+Details: [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md)
+
+## Bauen
+
+Voraussetzungen: Windows 10/11 x64, [Rust](https://rustup.rs) (stable, MSVC), .NET 10 SDK,
+optional Visual Studio 2022 17.14+ / 2026 mit dem Workload „WinUI-Anwendungsentwicklung“.
+
+```powershell
+# Engine
+cd engine
+cargo test
+cargo build --release
+
+# Nur die Engine ausprobieren
+.\target\release\pfcli.exe list
+
+# App (kopiert partferry_engine.dll automatisch mit)
+cd ..
+dotnet build app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64
+```
+
+Die Engine-Tests laufen auch unter Linux (`cargo test`), dort mit Images statt echter Datenträger.
+
+## Sicherheit
+
+Partferry wird mit Partitionstabellen arbeiten. Bis eine Version als stabil markiert ist:
+nur auf Testsystemen oder virtuellen Datenträgern (VHDX) verwenden und immer ein Backup haben.
+
+## Lizenz
+
+GPL-3.0, siehe [LICENSE](LICENSE).
