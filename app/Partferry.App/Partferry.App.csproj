@@ -29,7 +29,7 @@
     <ProjectReference Include="..\Partferry.Core\Partferry.Core.csproj" />
   </ItemGroup>
 
-  <!-- Native engine built by `cargo build --release` in /engine. -->
+  <!-- Native engine, built with cargo build (release) in the engine folder. -->
   <PropertyGroup>
     <EngineDll>$(MSBuildThisFileDirectory)..\..\engine\target\release\partferry_engine.dll</EngineDll>
     <EngineDll Condition="!Exists('$(EngineDll)')">$(MSBuildThisFileDirectory)..\..\engine\target\debug\partferry_engine.dll</EngineDll>

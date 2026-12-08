@@ -215,7 +215,7 @@ fn try_gpt(src: &mut dyn BlockSource, path: &str, ss: u32) -> Result<Option<Disk
             return Err(TableError::Corrupt(format!("GPT entry {} ends before it starts", i + 1)));
         }
         let name_units: Vec<u16> =
-            e[56..128].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+            e[56..128].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).collect();
         let name = String::from_utf16_lossy(&name_units);
         let type_id = guid_to_string(&type_guid);
         let (type_name, role) = gpt_type_info(&type_id);

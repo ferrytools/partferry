@@ -220,8 +220,10 @@ fn decode_layout(b: &[u8], disk_size: u64) -> (PartitionStyle, Option<String>, V
                     continue;
                 }
                 let name_units: Vec<u16> = e[PART_GPT_NAME..PART_GPT_NAME + PART_GPT_NAME_LEN]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .collect();
                 let name = from_wide(&name_units);
                 let type_id = guid_to_string(&type_guid);
