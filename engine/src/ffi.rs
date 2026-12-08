@@ -51,6 +51,28 @@ pub unsafe extern "C" fn pf_inspect_image(path: *const c_char) -> *mut c_char {
     })
 }
 
+/// Simulate and validate an operation queue.
+/// Input: `{"disks":[...], "operations":[...]}` (disks as returned by
+/// `pf_enumerate_disks`). Output: [`crate::plan::PlanOutput`].
+///
+/// # Safety
+/// `input` must be a valid NUL-terminated UTF-8 string or null.
+#[no_mangle]
+pub unsafe extern "C" fn pf_plan(input: *const c_char) -> *mut c_char {
+    let input = if input.is_null() {
+        None
+    } else {
+        // SAFETY: caller guarantees a valid NUL-terminated string.
+        unsafe { CStr::from_ptr(input) }.to_str().ok().map(str::to_owned)
+    };
+    envelope(move || {
+        let input = input.ok_or("input is null or not valid UTF-8")?;
+        let parsed: crate::plan::PlanInput =
+            serde_json::from_str(&input).map_err(|e| format!("invalid plan input: {e}"))?;
+        Ok(crate::plan::plan(parsed))
+    })
+}
+
 /// Release a string returned by any `pf_*` function. Null is ignored.
 ///
 /// # Safety

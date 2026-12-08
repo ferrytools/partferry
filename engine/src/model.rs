@@ -1,10 +1,10 @@
 //! Data model shared by all backends (Windows live disks, image files) and
 //! serialized as JSON across the C ABI to the .NET UI.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Partition table style of a disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PartitionStyle {
     Gpt,
@@ -13,7 +13,7 @@ pub enum PartitionStyle {
 }
 
 /// A physical disk (or disk image) with its partition layout.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Disk {
     /// Windows disk number (`\\.\PhysicalDriveN`); `None` for image files.
@@ -36,8 +36,8 @@ pub struct Disk {
     pub unallocated: Vec<Region>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Partition {
     /// Partition number as used by Windows (1-based).
     pub number: u32,
@@ -67,9 +67,20 @@ pub struct Partition {
     pub free_bytes: Option<u64>,
     /// Holds the running Windows installation.
     pub is_system: bool,
+    /// Set in plan previews for partitions changed by queued operations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingChange>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PendingChange {
+    New,
+    Formatted,
+    Resized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PartitionRole {
     #[default]
@@ -87,13 +98,13 @@ pub enum PartitionRole {
 }
 
 /// A byte range on a disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Region {
     pub start_bytes: u64,
     pub size_bytes: u64,
     /// Free space inside an MBR extended partition (only usable for logical partitions).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logical: bool,
 }
 

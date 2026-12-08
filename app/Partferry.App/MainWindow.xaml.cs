@@ -1,5 +1,8 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Principal;
+using System.Text.Json;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -14,21 +17,30 @@ namespace Partferry.App;
 
 public sealed partial class MainWindow : Window
 {
-    private IReadOnlyList<Disk> _disks = [];
+    private const ulong MiB = 1024 * 1024;
+
+    /// <summary>Layout as read from the system.</summary>
+    private IReadOnlyList<Disk> _liveDisks = [];
     private readonly List<string> _imagePaths = [];
     private readonly List<Disk> _images = [];
 
-    /// <summary>Currently selected partition or free region (reference identity).</summary>
+    /// <summary>Queued operations and the engine's preview of their result.</summary>
+    private readonly List<Operation> _queue = [];
+    private PlanResult? _plan;
+
+    /// <summary>Currently selected partition or free region (reference identity) and its disk.</summary>
     private object? _selected;
     private Disk? _selectedDisk;
     private readonly Dictionary<object, List<Button>> _selectables = new(ReferenceEqualityComparer.Instance);
+
+    private IReadOnlyList<Disk> Displayed => _queue.Count > 0 && _plan is not null ? _plan.Disks : _liveDisks;
 
     public MainWindow()
     {
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1400, 900));
         Root.ActualThemeChanged += (_, _) => Render();
         BuildLegend();
         _ = LoadAsync();
@@ -50,14 +62,15 @@ public sealed partial class MainWindow : Window
                 var i = _imagePaths.Select(Engine.InspectImage).ToList();
                 return (v, d, i);
             });
-            VersionText.Text = $"v{version} · nur lesend";
-            _disks = disks;
+            VersionText.Text = $"v{version}";
+            _liveDisks = disks;
             _images.Clear();
             _images.AddRange(images);
+            Replan();
             if (!IsElevated())
                 ShowMessage(InfoBarSeverity.Informational, "Ohne Administratorrechte",
-                    "Die Übersicht ist vollständig. Dateisysteme von Partitionen ohne Laufwerk " +
-                    "(z. B. EFI oder Wiederherstellung) werden nur mit Administratorrechten erkannt.");
+                    "Die Anzeige funktioniert vollständig. Dateisysteme von Partitionen ohne Laufwerk " +
+                    "(z. B. EFI) werden nur mit Administratorrechten erkannt. Zum Anwenden fragt Windows nach Adminrechten.");
         }
         catch (DllNotFoundException)
         {
@@ -73,30 +86,8 @@ public sealed partial class MainWindow : Window
             Busy.IsActive = false;
             RefreshButton.IsEnabled = true;
         }
-
-        // Keep the selection across refreshes when the partition still exists.
-        _selected = FindEquivalent(_selected);
+        RefreshSelection();
         Render();
-    }
-
-    private object? FindEquivalent(object? old)
-    {
-        foreach (var disk in _disks.Concat(_images))
-        {
-            switch (old)
-            {
-                case Partition p when _selectedDisk?.Path == disk.Path:
-                    var np = disk.Partitions.FirstOrDefault(x => x.Number == p.Number && x.StartBytes == p.StartBytes);
-                    if (np is not null) { _selectedDisk = disk; return np; }
-                    break;
-                case Region r when _selectedDisk?.Path == disk.Path:
-                    var nr = disk.Unallocated.FirstOrDefault(x => x.StartBytes == r.StartBytes);
-                    if (nr is not null) { _selectedDisk = disk; return nr; }
-                    break;
-            }
-        }
-        _selectedDisk = null;
-        return null;
     }
 
     private static bool IsElevated()
@@ -113,15 +104,20 @@ public sealed partial class MainWindow : Window
         MessageBar.IsOpen = true;
     }
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await LoadAsync();
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (_queue.Count > 0 && !await ConfirmAsync("Aktualisieren",
+                "Beim Aktualisieren werden die ausstehenden Operationen verworfen.", "Verwerfen und aktualisieren"))
+            return;
+        _queue.Clear();
+        await LoadAsync();
+    }
 
     private async void OpenImage_Click(object sender, RoutedEventArgs e)
     {
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-        picker.FileTypeFilter.Add(".img");
-        picker.FileTypeFilter.Add(".bin");
-        picker.FileTypeFilter.Add(".raw");
-        picker.FileTypeFilter.Add("*");
+        foreach (var ext in new[] { ".img", ".bin", ".raw", "*" })
+            picker.FileTypeFilter.Add(ext);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         var file = await picker.PickSingleFileAsync();
         if (file is null || _imagePaths.Contains(file.Path))
@@ -129,6 +125,414 @@ public sealed partial class MainWindow : Window
         _imagePaths.Add(file.Path);
         await LoadAsync();
     }
+
+    // ------------------------------------------------------------------ queue
+
+    /// <summary>Recomputes the preview. Returns the engine's error for the queue, if any.</summary>
+    private PlanError? Replan()
+    {
+        if (_queue.Count == 0)
+        {
+            _plan = null;
+            return null;
+        }
+        _plan = Engine.Plan(_liveDisks, _queue);
+        return _plan.Error;
+    }
+
+    /// <summary>Adds an operation if the engine accepts it on top of the current queue.</summary>
+    private void Enqueue(Operation op)
+    {
+        _queue.Add(op);
+        PlanError? error;
+        try
+        {
+            error = Replan();
+        }
+        catch (EngineException ex)
+        {
+            error = new PlanError(_queue.Count - 1, ex.Message);
+        }
+        if (error is not null)
+        {
+            _queue.RemoveAt(_queue.Count - 1);
+            Replan();
+            ShowMessage(InfoBarSeverity.Warning, "Nicht möglich", error.Message);
+        }
+        else
+        {
+            MessageBar.IsOpen = false;
+        }
+        RefreshSelection();
+        Render();
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_queue.Count == 0)
+            return;
+        _queue.RemoveAt(_queue.Count - 1);
+        Replan();
+        RefreshSelection();
+        Render();
+    }
+
+    private void ClearQueue_Click(object sender, RoutedEventArgs e)
+    {
+        _queue.Clear();
+        Replan();
+        RefreshSelection();
+        Render();
+    }
+
+    /// <summary>Re-finds the selected partition/region in the currently displayed layout.</summary>
+    private void RefreshSelection()
+    {
+        var old = _selected;
+        var path = _selectedDisk?.Path;
+        _selected = null;
+        _selectedDisk = null;
+        if (old is null || path is null)
+            return;
+        var disk = Displayed.Concat(_images).FirstOrDefault(d => d.Path == path);
+        if (disk is null)
+            return;
+        _selectedDisk = disk;
+        _selected = old switch
+        {
+            Partition p => (object?)disk.Partitions.FirstOrDefault(x => x.StartBytes == p.StartBytes && x.Role != PartitionRole.Extended)
+                           ?? disk.Unallocated.FirstOrDefault(r => r.StartBytes <= p.StartBytes && p.StartBytes < r.EndBytes),
+            Region r => (object?)disk.Unallocated.FirstOrDefault(x => x.StartBytes <= r.StartBytes && r.StartBytes < x.EndBytes)
+                        ?? disk.Partitions.FirstOrDefault(x => x.StartBytes == r.StartBytes),
+            _ => null,
+        };
+        if (_selected is null)
+            _selectedDisk = null;
+    }
+
+    // ------------------------------------------------------------- commands
+
+    private void UpdateCommands()
+    {
+        var disk = _selectedDisk;
+        var editable = disk?.Number is not null;
+        var partition = _selected as Partition;
+        var region = _selected as Region;
+
+        InitButton.IsEnabled = editable && disk!.Style == PartitionStyle.Raw && disk.Partitions.Count == 0;
+        NewButton.IsEnabled = editable && region is { Logical: false } && disk!.Style != PartitionStyle.Raw;
+        DeleteButton.IsEnabled = editable && partition is not null && !partition.IsSystem;
+        FormatButton.IsEnabled = editable && partition is not null && !partition.IsSystem
+                                 && partition.Role != PartitionRole.MicrosoftReserved;
+        ResizeButton.IsEnabled = editable && partition?.Filesystem == "NTFS";
+
+        UndoButton.IsEnabled = _queue.Count > 0;
+        ApplyButton.IsEnabled = _queue.Count > 0 && _plan?.Error is null;
+        ApplyButton.Label = _queue.Count > 0 ? $"Anwenden ({_queue.Count})" : "Anwenden";
+    }
+
+    private async void Init_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } disk)
+            return;
+        var style = new ComboBox
+        {
+            Header = "Partitionsstil",
+            ItemsSource = new[] { "GPT (empfohlen)", "MBR (für sehr alte Systeme)" },
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var content = Form(
+            Hint($"{disk.Title} ({ByteSize.Format(disk.SizeBytes)}) hat noch keine Partitionstabelle."),
+            style);
+        if (await ShowDialogAsync("Datenträger initialisieren", content, "Einplanen"))
+            Enqueue(Operation.Initialize(number, style.SelectedIndex == 0 ? "gpt" : "mbr"));
+    }
+
+    private static readonly string[] FileSystems = ["NTFS", "exFAT", "FAT32"];
+
+    private static NumberBox MegabyteBox(string header, ulong min, ulong max, ulong value) => new()
+    {
+        Header = header,
+        Minimum = min, Maximum = max, Value = value,
+        SmallChange = 1, LargeChange = 1024,
+        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+        NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter { FractionDigits = 0 },
+    };
+
+    private async void New_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } || _selected is not Region region)
+            return;
+        var maxMiB = region.SizeBytes / MiB;
+        var size = MegabyteBox($"Größe in MB (höchstens {maxMiB:N0})", 1, maxMiB, maxMiB);
+        var fs = new ComboBox
+        {
+            Header = "Dateisystem",
+            ItemsSource = FileSystems.Append("Unformatiert").ToArray(),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var label = new TextBox { Header = "Bezeichnung", PlaceholderText = "z. B. Daten" };
+        var letters = DriveLetterChoices();
+        var letter = new ComboBox
+        {
+            Header = "Laufwerksbuchstabe",
+            ItemsSource = letters,
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var content = Form(
+            Hint($"Freier Bereich: {ByteSize.Format(region.SizeBytes)}. Die Partition beginnt am Anfang des Bereichs."),
+            size, fs, label, letter);
+
+        if (!await ShowDialogAsync("Neue Partition", content, "Einplanen"))
+            return;
+        var sizeMiB = double.IsNaN(size.Value) ? maxMiB : (ulong)Math.Clamp(Math.Round(size.Value), 1, maxMiB);
+        var fsName = fs.SelectedIndex < FileSystems.Length ? FileSystems[fs.SelectedIndex] : null;
+        var letterValue = letter.SelectedIndex switch
+        {
+            0 => "auto",
+            1 => "none",
+            _ => letters[letter.SelectedIndex][..1],
+        };
+        Enqueue(Operation.Create(number, region.StartBytes, sizeMiB * MiB, fsName, label.Text.Trim(), letterValue));
+    }
+
+    private async void Format_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } || _selected is not Partition p)
+            return;
+        var fs = new ComboBox
+        {
+            Header = "Dateisystem",
+            ItemsSource = FileSystems,
+            SelectedIndex = Math.Max(0, Array.IndexOf(FileSystems, p.Filesystem)),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var label = new TextBox { Header = "Bezeichnung", Text = p.Label ?? "" };
+        var content = Form(Warning($"Alle Daten auf {Describe(p)} gehen verloren."), fs, label);
+        if (await ShowDialogAsync("Formatieren", content, "Einplanen"))
+            Enqueue(Operation.Format(number, p.StartBytes, FileSystems[fs.SelectedIndex], label.Text.Trim()));
+    }
+
+    private async void Delete_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } || _selected is not Partition p)
+            return;
+        var text = p.Pending == PendingChange.New
+            ? "Die geplante neue Partition wird wieder entfernt."
+            : $"Alle Daten auf {Describe(p)} gehen verloren.";
+        if (await ConfirmAsync("Partition löschen", text, "Löschen einplanen"))
+            Enqueue(Operation.Delete(number, p.StartBytes));
+    }
+
+    private async void Resize_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } disk || _selected is not Partition p)
+            return;
+
+        // Grow into directly following free space only (moving comes with milestone 3).
+        var following = disk.Unallocated.FirstOrDefault(r =>
+            r.Logical == p.Logical && r.StartBytes >= p.EndBytes && r.StartBytes - p.EndBytes < MiB);
+        var maxBytes = following is null ? p.SizeBytes : following.EndBytes - p.StartBytes;
+        var minBytes = p.FreeBytes is { } free ? p.SizeBytes - Math.Min(free, p.SizeBytes) + 64 * MiB : 8 * MiB;
+        var currentMiB = p.SizeBytes / MiB;
+        var minMiB = Math.Min((minBytes + MiB - 1) / MiB, currentMiB);
+        var maxMiB = Math.Max(maxBytes / MiB, currentMiB);
+
+        var slider = new Slider { Minimum = minMiB, Maximum = maxMiB, Value = currentMiB, StepFrequency = 1 };
+        var box = MegabyteBox("Neue Größe in MB", minMiB, maxMiB, currentMiB);
+        var summary = Hint("");
+        void Sync(double v)
+        {
+            var delta = (long)Math.Round(v) - (long)currentMiB;
+            summary.Text = delta switch
+            {
+                0 => "Unverändert.",
+                > 0 => $"+{ByteSize.Format((ulong)delta * MiB)} aus dem folgenden freien Bereich",
+                _ => $"−{ByteSize.Format((ulong)(-delta) * MiB)}, wird zu freiem Platz",
+            };
+        }
+        slider.ValueChanged += (_, args) =>
+        {
+            if (Math.Abs(box.Value - args.NewValue) >= 1)
+                box.Value = args.NewValue;
+            Sync(args.NewValue);
+        };
+        box.ValueChanged += (_, args) =>
+        {
+            if (double.IsNaN(args.NewValue))
+                return;
+            slider.Value = args.NewValue;
+            Sync(args.NewValue);
+        };
+        Sync(currentMiB);
+
+        var range = $"Möglich: {ByteSize.Format(minMiB * MiB)} bis {ByteSize.Format(maxMiB * MiB)}";
+        if (following is null)
+            range += ". Direkt nach der Partition ist kein freier Platz, sie kann nur verkleinert werden.";
+        var content = Form(Hint(range), slider, box, summary);
+        if (!await ShowDialogAsync($"Größe ändern: {Describe(p)}", content, "Einplanen"))
+            return;
+        var newMiB = (ulong)Math.Round(double.IsNaN(box.Value) ? currentMiB : box.Value);
+        if (newMiB == currentMiB)
+            return;
+        Enqueue(Operation.Resize(number, p.StartBytes, newMiB * MiB));
+    }
+
+    private async void Apply_Click(object sender, RoutedEventArgs e)
+    {
+        if (_plan is null || _queue.Count == 0 || _plan.Error is not null)
+            return;
+
+        var list = new StackPanel { Spacing = 8 };
+        list.Children.Add(Hint("Folgende Operationen werden jetzt ausgeführt. Windows fragt dafür nach Administratorrechten."));
+        foreach (var step in _plan.Steps)
+        {
+            list.Children.Add(new TextBlock { Text = $"{step.Index + 1}. {step.Description}", TextWrapping = TextWrapping.Wrap });
+            foreach (var w in step.Warnings)
+                list.Children.Add(Warning(w));
+        }
+        list.Children.Add(Hint("Bitte vorher ein Backup wichtiger Daten anlegen."));
+        if (!await ShowDialogAsync("Operationen anwenden?", new ScrollViewer { Content = list, MaxHeight = 420 }, "Jetzt anwenden"))
+            return;
+
+        var worker = System.IO.Path.Combine(AppContext.BaseDirectory, "Partferry.Worker.exe");
+        if (!File.Exists(worker))
+        {
+            ShowMessage(InfoBarSeverity.Error, "Worker fehlt", $"{worker} wurde nicht gefunden.");
+            return;
+        }
+
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Partferry");
+        Directory.CreateDirectory(dir);
+        var id = Guid.NewGuid().ToString("N");
+        var planPath = System.IO.Path.Combine(dir, $"plan-{id}.json");
+        var resultPath = System.IO.Path.Combine(dir, $"result-{id}.json");
+        await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(
+            new PlanFile { Operations = _queue.ToList(), Fingerprints = _plan.Fingerprints }, EngineJson.Options));
+
+        Busy.IsActive = true;
+        ApplyButton.IsEnabled = false;
+        ShowMessage(InfoBarSeverity.Informational, "Wird angewendet …", "Bitte warten, bis alle Operationen abgeschlossen sind.");
+        (InfoBarSeverity Severity, string Title, string Message)? outcome = null;
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(worker)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                Arguments = $"--plan \"{planPath}\" --result \"{resultPath}\"",
+                WindowStyle = ProcessWindowStyle.Hidden,
+            }) ?? throw new InvalidOperationException("Worker konnte nicht gestartet werden.");
+            await process.WaitForExitAsync();
+
+            var result = File.Exists(resultPath)
+                ? JsonSerializer.Deserialize<WorkerResult>(await File.ReadAllTextAsync(resultPath), EngineJson.Options)
+                : null;
+            if (result is { Ok: true })
+            {
+                outcome = (InfoBarSeverity.Success, "Fertig", $"{result.Steps.Count} Operation(en) erfolgreich ausgeführt.");
+            }
+            else
+            {
+                var done = result?.Steps.Count(s => s.Ok) ?? 0;
+                outcome = (InfoBarSeverity.Error, "Fehler beim Anwenden",
+                    $"{result?.Error ?? $"Worker beendet mit Code {process.ExitCode}."} " +
+                    (done > 0 ? $"{done} Operation(en) wurden vorher erfolgreich ausgeführt." : "Es wurde nichts verändert."));
+            }
+            _queue.Clear();
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            ShowMessage(InfoBarSeverity.Informational, "Abgebrochen", "Die Administratorrechte wurden nicht erteilt. Es wurde nichts verändert.");
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or JsonException)
+        {
+            ShowMessage(InfoBarSeverity.Error, "Fehler beim Anwenden", ex.Message);
+        }
+        finally
+        {
+            Busy.IsActive = false;
+            TryDelete(planPath);
+            TryDelete(resultPath);
+            UpdateCommands();
+        }
+
+        if (outcome is { } o)
+        {
+            await LoadAsync();
+            ShowMessage(o.Severity, o.Title, o.Message);
+        }
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Temp file; nothing to do.
+        }
+    }
+
+    private List<string> DriveLetterChoices()
+    {
+        var used = new HashSet<char>(Displayed.SelectMany(d => d.Partitions).SelectMany(p => p.MountPoints)
+            .Where(m => m.Length == 3 && m[1] == ':').Select(m => char.ToUpperInvariant(m[0])));
+        foreach (var drive in DriveInfo.GetDrives())
+            used.Add(char.ToUpperInvariant(drive.Name[0]));
+        var list = new List<string> { "Automatisch", "Keiner" };
+        for (var c = 'D'; c <= 'Z'; c++)
+            if (!used.Contains(c))
+                list.Add($"{c}:");
+        return list;
+    }
+
+    private static string Describe(Partition p)
+    {
+        var letter = p.MountPoints.FirstOrDefault(m => m.Length == 3 && m[1] == ':');
+        var name = p.Pending == PendingChange.New ? "neue Partition" : $"Partition #{p.Number}";
+        return letter is null ? name : $"{name} ({letter.TrimEnd('\\')})";
+    }
+
+    // --------------------------------------------------------------- dialogs
+
+    private async Task<bool> ShowDialogAsync(string title, UIElement content, string primary)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = content,
+            PrimaryButtonText = primary,
+            CloseButtonText = "Abbrechen",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.ActualTheme,
+        };
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    private Task<bool> ConfirmAsync(string title, string text, string primary) =>
+        ShowDialogAsync(title, Form(Hint(text)), primary);
+
+    private static StackPanel Form(params UIElement[] children)
+    {
+        var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
+        foreach (var c in children)
+            panel.Children.Add(c);
+        return panel;
+    }
+
+    private static TextBlock Hint(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+
+    private static InfoBar Warning(string text) => new()
+    {
+        IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, Message = text,
+    };
 
     // -------------------------------------------------------------- rendering
 
@@ -160,6 +564,14 @@ public sealed partial class MainWindow : Window
         },
     };
 
+    private static string? PendingText(Partition p) => p.Pending switch
+    {
+        PendingChange.New => "neu",
+        PendingChange.Formatted => "wird formatiert",
+        PendingChange.Resized => "Größe geändert",
+        _ => null,
+    };
+
     private void BuildLegend()
     {
         Legend.Children.Clear();
@@ -180,15 +592,45 @@ public sealed partial class MainWindow : Window
     {
         _selectables.Clear();
         DiskPanel.Children.Clear();
-        foreach (var disk in _disks.Concat(_images))
+        foreach (var disk in Displayed.Concat(_images))
             DiskPanel.Children.Add(BuildDiskCard(disk));
         ApplySelection();
         RenderDetails();
+        RenderQueue();
+        UpdateCommands();
 
-        var partitions = _disks.Sum(d => d.Partitions.Count(p => p.Role != PartitionRole.Extended));
-        StatusText.Text = $"{_disks.Count} Datenträger · {partitions} Partitionen" +
+        var partitions = _liveDisks.Sum(d => d.Partitions.Count(p => p.Role != PartitionRole.Extended));
+        StatusText.Text = $"{_liveDisks.Count} Datenträger · {partitions} Partitionen" +
                           (_images.Count > 0 ? $" · {_images.Count} Image(s)" : "") +
-                          " · Meilenstein 1: nur Anzeige, keine Änderungen";
+                          (_queue.Count > 0 ? " · Vorschau: Änderungen sind noch nicht angewendet" : "");
+    }
+
+    private void RenderQueue()
+    {
+        QueuePanel.Children.Clear();
+        QueueTitle.Text = _queue.Count > 0 ? $"Ausstehende Operationen ({_queue.Count})" : "Ausstehende Operationen";
+        ClearQueueButton.Visibility = _queue.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_queue.Count == 0 || _plan is null)
+        {
+            QueuePanel.Children.Add(new TextBlock
+            {
+                Text = "Keine. Partition oder freien Bereich auswählen und eine Aktion wählen.",
+                Foreground = ThemeBrush("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
+        foreach (var step in _plan.Steps)
+        {
+            var item = new StackPanel { Spacing = 2 };
+            item.Children.Add(new TextBlock { Text = $"{step.Index + 1}. {step.Description}", TextWrapping = TextWrapping.Wrap });
+            foreach (var w in step.Warnings)
+                item.Children.Add(new TextBlock
+                {
+                    Text = "⚠ " + w, TextWrapping = TextWrapping.Wrap, Style = ThemeStyle("CaptionTextBlockStyle"),
+                    Foreground = ThemeBrush("SystemFillColorCautionBrush"),
+                });
+            QueuePanel.Children.Add(item);
+        }
     }
 
     private UIElement BuildDiskCard(Disk disk)
@@ -204,20 +646,22 @@ public sealed partial class MainWindow : Window
         var stack = new StackPanel { Spacing = 12 };
         card.Child = stack;
 
-        // Header
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         header.Children.Add(new FontIcon { Glyph = disk.Removable ? "" : "", FontSize = 18 });
         header.Children.Add(new TextBlock { Text = disk.Title, Style = ThemeStyle("SubtitleTextBlockStyle") });
         if (disk.IsSystemDisk)
             header.Children.Add(Badge("System"));
         if (disk.Number is null)
-            header.Children.Add(Badge("Image"));
+            header.Children.Add(Badge("Image · nur Anzeige"));
+        if (disk.Number is { } n && _queue.Any(o => o.Disk == n))
+            header.Children.Add(Badge("Änderungen geplant"));
         stack.Children.Add(header);
 
         var facts = new[]
         {
             disk.Model, disk.BusType, ByteSize.Format(disk.SizeBytes),
-            disk.Style.ToString().ToUpperInvariant(), $"{disk.SectorSize} B/Sektor",
+            disk.Style == PartitionStyle.Raw ? "nicht initialisiert" : disk.Style.ToString().ToUpperInvariant(),
+            $"{disk.SectorSize} B/Sektor",
         };
         stack.Children.Add(new TextBlock
         {
@@ -279,22 +723,25 @@ public sealed partial class MainWindow : Window
         if (seg.Partition is { } p)
         {
             var color = ColorFor(p);
-            var stripe = new Rectangle { Fill = new SolidColorBrush(color) };
-            content.Children.Add(stripe);
+            content.Children.Add(new Rectangle
+            {
+                Fill = new SolidColorBrush(color),
+                Opacity = p.Pending is null ? 1 : 0.55,
+            });
 
-            // Used space shading, like GParted.
             if (p.UsedFraction is { } used)
             {
                 var usage = new Grid();
                 usage.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(used, 0.001), GridUnitType.Star) });
                 usage.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(1 - used, 0.001), GridUnitType.Star) });
-                var fill = new Rectangle { Fill = new SolidColorBrush(color) { Opacity = 0.22 } };
-                usage.Children.Add(fill);
+                usage.Children.Add(new Rectangle { Fill = new SolidColorBrush(color) { Opacity = 0.22 } });
                 Grid.SetRow(usage, 1);
                 content.Children.Add(usage);
             }
             caption = p.Caption;
             subtitle = $"{ByteSize.Format(p.SizeBytes)} {p.Filesystem}".Trim();
+            if (PendingText(p) is { } pending)
+                subtitle = $"{subtitle} · {pending}";
         }
         else
         {
@@ -306,6 +753,7 @@ public sealed partial class MainWindow : Window
         text.Children.Add(new TextBlock
         {
             Text = caption, FontWeight = FontWeights.SemiBold,
+            FontStyle = seg.Partition?.Pending is null ? Windows.UI.Text.FontStyle.Normal : Windows.UI.Text.FontStyle.Italic,
             TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
         });
         text.Children.Add(new TextBlock
@@ -335,7 +783,7 @@ public sealed partial class MainWindow : Window
     private static readonly string[] Columns = ["Partition", "Dateisystem", "Bezeichnung", "Größe", "Belegt", "Typ", "Merkmale"];
     private static readonly double[] ColumnWidths = [1.0, 1.0, 1.6, 1.0, 1.0, 1.6, 1.4];
 
-    private static Grid TableRow(IEnumerable<string> cells, bool header)
+    private static Grid TableRow(IEnumerable<string> cells, bool header, bool pending = false)
     {
         var grid = new Grid { ColumnSpacing = 8, Padding = new Thickness(8, 4, 8, 4) };
         var i = 0;
@@ -347,6 +795,10 @@ public sealed partial class MainWindow : Window
             {
                 tb.Style = ThemeStyle("CaptionTextBlockStyle");
                 tb.Foreground = ThemeBrush("TextFillColorSecondaryBrush");
+            }
+            else if (pending)
+            {
+                tb.FontStyle = Windows.UI.Text.FontStyle.Italic;
             }
             Grid.SetColumn(tb, i++);
             grid.Children.Add(tb);
@@ -362,11 +814,15 @@ public sealed partial class MainWindow : Window
         foreach (var seg in disk.Segments())
         {
             string[] cells;
+            var pending = false;
             if (seg.Partition is { } p)
             {
-                var name = p.MountPoints.FirstOrDefault() is { } mp ? $"#{p.Number}  {mp}" : $"#{p.Number}";
+                var id = p.Pending == PendingChange.New ? "neu" : $"#{p.Number}";
+                var name = p.MountPoints.FirstOrDefault() is { } mp ? $"{id}  {mp}" : id;
                 var used = p.FreeBytes is { } free ? ByteSize.Format(p.SizeBytes - Math.Min(free, p.SizeBytes)) : "–";
-                cells = [name, p.Filesystem ?? "–", p.Label ?? p.Name ?? "", ByteSize.Format(p.SizeBytes), used, p.TypeName, Flags(p)];
+                var flags = string.Join(", ", new[] { Flags(p), PendingText(p) }.Where(f => !string.IsNullOrEmpty(f)));
+                cells = [name, p.Filesystem ?? "–", p.Label ?? p.Name ?? "", ByteSize.Format(p.SizeBytes), used, p.TypeName, flags];
+                pending = p.Pending is not null;
             }
             else
             {
@@ -375,7 +831,7 @@ public sealed partial class MainWindow : Window
 
             var row = new Button
             {
-                Content = TableRow(cells, header: false),
+                Content = TableRow(cells, header: false, pending),
                 Padding = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -412,6 +868,7 @@ public sealed partial class MainWindow : Window
             _selectedDisk = disk;
             ApplySelection();
             RenderDetails();
+            UpdateCommands();
         };
     }
 
@@ -459,7 +916,8 @@ public sealed partial class MainWindow : Window
             case Partition p:
                 rows.AddRange(
                 [
-                    ("Partition", $"#{p.Number}"),
+                    ("Partition", p.Pending == PendingChange.New ? "neu (geplant)" : $"#{p.Number}"),
+                    ("Geplante Änderung", PendingText(p)),
                     ("Typ", p.TypeName),
                     ("Typ-ID", p.TypeId),
                     ("Dateisystem", p.Filesystem),
@@ -471,7 +929,7 @@ public sealed partial class MainWindow : Window
                     ("Frei", p.FreeBytes is { } f2 ? ByteSize.Format(f2) : null),
                     ("Start", Exact(p.StartBytes)),
                     ("Ende", Exact(p.EndBytes)),
-                    ("Ausrichtung", p.StartBytes % (1UL << 20) == 0 ? "1 MiB ✓" : $"{p.StartBytes % (1UL << 20)} B Versatz zu 1 MiB"),
+                    ("Ausrichtung", p.StartBytes % MiB == 0 ? "1 MiB ✓" : $"{p.StartBytes % MiB} B Versatz zu 1 MiB"),
                     ("Partitions-GUID", p.UniqueId),
                     ("GPT-Attribute", p.GptAttributes is { } a ? $"0x{a:X16}" : null),
                     ("Merkmale", Flags(p) is { Length: > 0 } fl ? fl : null),
@@ -500,12 +958,10 @@ public sealed partial class MainWindow : Window
             DetailsPanel.Children.Add(block);
         }
 
-        if (_selected is Region)
-            DetailsPanel.Children.Add(new InfoBar
-            {
-                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Informational,
-                Message = "Neue Partitionen anlegen kommt mit Meilenstein 2.",
-            });
+        if (d.Number is null)
+            DetailsPanel.Children.Add(Hint("Images werden nur angezeigt und nicht verändert."));
+        else if (_selected is Region { Logical: true })
+            DetailsPanel.Children.Add(Hint("Logische Partitionen anlegen wird noch nicht unterstützt."));
     }
 
     private static string Exact(ulong bytes) =>

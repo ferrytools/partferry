@@ -27,17 +27,21 @@
             </StackPanel>
         </Grid>
 
-        <!-- Commands. Write operations arrive with milestone 2 and stay disabled until then. -->
+        <!-- Commands: operations are queued and previewed, nothing changes until "Anwenden". -->
         <CommandBar Grid.Row="1" DefaultLabelPosition="Right" HorizontalAlignment="Left" Margin="8,0,0,4">
             <AppBarButton x:Name="RefreshButton" Icon="Refresh" Label="Aktualisieren" Click="Refresh_Click" />
             <AppBarButton Icon="OpenFile" Label="Image öffnen …" Click="OpenImage_Click" />
             <AppBarSeparator />
-            <AppBarButton Icon="Add" Label="Neu" IsEnabled="False" />
-            <AppBarButton Icon="FullScreen" Label="Größe ändern / verschieben" IsEnabled="False" />
-            <AppBarButton Icon="Edit" Label="Formatieren" IsEnabled="False" />
-            <AppBarButton Icon="Delete" Label="Löschen" IsEnabled="False" />
+            <AppBarButton x:Name="InitButton" Label="Initialisieren …" IsEnabled="False" Click="Init_Click">
+                <AppBarButton.Icon><FontIcon Glyph="&#xE7EF;" /></AppBarButton.Icon>
+            </AppBarButton>
+            <AppBarButton x:Name="NewButton" Icon="Add" Label="Neu …" IsEnabled="False" Click="New_Click" />
+            <AppBarButton x:Name="ResizeButton" Icon="FullScreen" Label="Größe ändern …" IsEnabled="False" Click="Resize_Click" />
+            <AppBarButton x:Name="FormatButton" Icon="Edit" Label="Formatieren …" IsEnabled="False" Click="Format_Click" />
+            <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Löschen" IsEnabled="False" Click="Delete_Click" />
             <AppBarSeparator />
-            <AppBarButton Icon="Accept" Label="Anwenden (0)" IsEnabled="False" />
+            <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Rückgängig" IsEnabled="False" Click="Undo_Click" />
+            <AppBarButton x:Name="ApplyButton" Icon="Accept" Label="Anwenden" IsEnabled="False" Click="Apply_Click" />
         </CommandBar>
 
         <Grid Grid.Row="2" ColumnSpacing="12" Padding="16,0,16,12">
@@ -56,17 +60,39 @@
 
             <ProgressRing x:Name="Busy" IsActive="False" Width="48" Height="48" />
 
-            <Border Grid.Column="1" CornerRadius="8" Padding="16"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                <ScrollViewer>
-                    <StackPanel x:Name="DetailsPanel" Spacing="8">
-                        <TextBlock Text="Details" Style="{StaticResource SubtitleTextBlockStyle}" />
-                        <TextBlock Text="Partition oder freien Bereich auswählen."
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                    </StackPanel>
-                </ScrollViewer>
-            </Border>
+            <Grid Grid.Column="1" RowSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Border CornerRadius="8" Padding="16"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                    <ScrollViewer>
+                        <StackPanel x:Name="DetailsPanel" Spacing="8" />
+                    </ScrollViewer>
+                </Border>
+
+                <Border x:Name="QueueCard" Grid.Row="1" CornerRadius="8" Padding="16" MaxHeight="320"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                    <Grid RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <TextBlock x:Name="QueueTitle" Text="Ausstehende Operationen" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <HyperlinkButton x:Name="ClearQueueButton" Content="Alle verwerfen" HorizontalAlignment="Right"
+                                             Padding="4,0" Click="ClearQueue_Click" />
+                        </Grid>
+                        <ScrollViewer Grid.Row="1">
+                            <StackPanel x:Name="QueuePanel" Spacing="8" />
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
         </Grid>
 
         <TextBlock x:Name="StatusText" Grid.Row="3" Margin="16,0,16,8"

@@ -15,7 +15,7 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>Partferry</Product>
     <Company>ferrytools</Company>
   </PropertyGroup>
@@ -37,6 +37,17 @@
   <ItemGroup>
     <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- The elevated helper is shipped next to Partferry.exe. -->
+  <Target Name="BuildAndCopyWorker" AfterTargets="Build">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\Partferry.Worker\Partferry.Worker.csproj"
+             Targets="Build" Properties="Configuration=$(Configuration)" RemoveProperties="Platform;RuntimeIdentifier" />
+    <ItemGroup>
+      <_WorkerFiles Include="$(MSBuildThisFileDirectory)..\Partferry.Worker\bin\$(Configuration)\net10.0-windows10.0.19041.0\win-x64\**\*" />
+    </ItemGroup>
+    <Error Condition="'@(_WorkerFiles)' == ''" Text="Partferry.Worker build output not found." />
+    <Copy SourceFiles="@(_WorkerFiles)" DestinationFiles="@(_WorkerFiles->'$(OutDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
   <Target Name="WarnMissingEngine" BeforeTargets="Build" Condition="!Exists('$(EngineDll)')">
     <Warning Text="partferry_engine.dll not found – run 'cargo build --release' in the engine folder first." />
   </Target>

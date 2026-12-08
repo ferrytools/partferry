@@ -2,6 +2,8 @@
 //!
 //!   pfcli list               – all disks of this system (Windows)
 //!   pfcli inspect <image>    – partition layout of a raw disk image
+//!   pfcli plan <ops.json>    – validate an operation list (JSON array)
+//!                              against this system's disks, print the plan
 //!   add `--json` for machine readable output
 
 use partferry_engine::{Disk, PartitionStyle};
@@ -11,6 +13,14 @@ fn main() {
     let json = args.iter().any(|a| a == "--json");
     let pos: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
 
+    if pos.first().map(|s| s.as_str()) == Some("plan") {
+        let Some(file) = pos.get(1) else {
+            eprintln!("usage: pfcli plan <ops.json>");
+            std::process::exit(2);
+        };
+        std::process::exit(run_plan(file));
+    }
+
     let result = match pos.first().map(|s| s.as_str()) {
         Some("list") => partferry_engine::enumerate_disks(),
         Some("inspect") => match pos.get(1) {
@@ -19,7 +29,7 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "Partferry engine {}\nusage: pfcli list [--json] | pfcli inspect <image> [--json]",
+                "Partferry engine {}\nusage: pfcli list [--json] | pfcli inspect <image> [--json] | pfcli plan <ops.json>",
                 partferry_engine::VERSION
             );
             std::process::exit(2);
@@ -77,4 +87,27 @@ fn print_disk(d: &Disk) {
     for r in &d.unallocated {
         println!("  frei {:>10} @ {:>10}", human(r.size_bytes), human(r.start_bytes));
     }
+}
+
+fn run_plan(file: &str) -> i32 {
+    let ops = match std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|s| serde_json::from_str::<Vec<partferry_engine::plan::Operation>>(&s).map_err(|e| e.to_string()))
+    {
+        Ok(ops) => ops,
+        Err(e) => {
+            eprintln!("error: {file}: {e}");
+            return 1;
+        }
+    };
+    let disks = match partferry_engine::enumerate_disks() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let out = partferry_engine::plan::plan(partferry_engine::plan::PlanInput { disks, operations: ops });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    i32::from(out.error.is_some())
 }

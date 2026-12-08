@@ -27,6 +27,14 @@ public enum PartitionRole
     [JsonStringEnumMemberName("other")] Other,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter<PendingChange>))]
+public enum PendingChange
+{
+    [JsonStringEnumMemberName("new")] New,
+    [JsonStringEnumMemberName("formatted")] Formatted,
+    [JsonStringEnumMemberName("resized")] Resized,
+}
+
 public sealed record Region(ulong StartBytes, ulong SizeBytes, bool Logical = false)
 {
     public ulong EndBytes => StartBytes + SizeBytes;
@@ -50,6 +58,8 @@ public sealed record Partition
     public IReadOnlyList<string> MountPoints { get; init; } = [];
     public ulong? FreeBytes { get; init; }
     public bool IsSystem { get; init; }
+    /// <summary>Only set in plan previews.</summary>
+    public PendingChange? Pending { get; init; }
 
     public ulong EndBytes => StartBytes + SizeBytes;
 
@@ -118,7 +128,10 @@ internal sealed class EngineEnvelope<T>
 
 public static class EngineJson
 {
-    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
 
     /// <summary>Unwraps the engine's <c>{"ok":..,"data":..,"error":..}</c> envelope.</summary>
     public static T Unwrap<T>(string json)

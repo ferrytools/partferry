@@ -2,11 +2,13 @@
 //! disk enumeration. Exposed to the WinUI app through a small C ABI
 //! (see [`ffi`]) that exchanges JSON strings.
 //!
-//! Milestone 1 is strictly read-only: nothing in this crate writes to a disk.
+//! Nothing in this crate writes to a disk yet: the planner only simulates
+//! operations; the elevated worker executes them via the Windows Storage API.
 
 pub mod ffi;
 pub mod fs;
 pub mod model;
+pub mod plan;
 pub mod table;
 pub mod types;
 
