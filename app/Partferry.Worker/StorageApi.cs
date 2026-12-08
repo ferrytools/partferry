@@ -27,6 +27,7 @@ public sealed class StorageApi : IDisposable
         "delete" => Delete(op.Disk, Required(op.StartBytes)),
         "format" => Format(FindPartition(op.Disk, Required(op.StartBytes)), op.Filesystem!, op.Label),
         "resize" => Resize(op.Disk, Required(op.StartBytes), Required(op.NewSizeBytes)),
+        "move" => MovePartition(op),
         _ => throw new StorageException($"Unbekannte Operation „{op.Op}“"),
     };
 
@@ -116,6 +117,117 @@ public sealed class StorageApi : IDisposable
 
         Invoke(partition, "Resize", ("Size", newSize, CimType.UInt64));
         return $"Größe von {ByteSize.Format(oldSize)} auf {ByteSize.Format(newSize)} geändert";
+    }
+
+    /// <summary>Layout at worker start; used to recognise recovery partitions.</summary>
+    public IReadOnlyList<Disk> LiveDisks { get; init; } = [];
+
+    private string MovePartition(Operation op)
+    {
+        var start = Required(op.StartBytes);
+        var disk = LiveDisks.FirstOrDefault(d => d.Number == op.Disk);
+        var partition = disk?.Partitions.FirstOrDefault(p => p.StartBytes == start);
+        var winre = disk is { IsSystemDisk: true } && partition?.Role == PartitionRole.Recovery;
+        if (winre)
+            RunReagentc("/disable", mustSucceed: true);
+
+        MoveOutcome outcome;
+        try
+        {
+            outcome = Engine.Move(new MoveRequest(op.Disk, start, Required(op.NewStartBytes), Engine.JournalPath, winre));
+        }
+        catch (EngineException ex) when (ex.Message == "SIMULATED_CRASH")
+        {
+            // Test hook: behave like a power loss – no clean-up at all.
+            Console.Error.WriteLine("Simulierter Absturz während des Verschiebens.");
+            Environment.Exit(99);
+            throw;
+        }
+        catch (EngineException ex)
+        {
+            if (winre && Engine.ReadJournal(Engine.JournalPath) is null)
+                RunReagentc("/enable", mustSucceed: false); // nothing changed, restore WinRE
+            throw new StorageException(ex.Message);
+        }
+        return "verschoben; " + AfterMove(outcome);
+    }
+
+    /// <summary>Restores drive letters and WinRE after a (possibly resumed) move.</summary>
+    public string AfterMove(MoveOutcome outcome)
+    {
+        var notes = new List<string>(outcome.Notes);
+        UpdateCache();
+        try
+        {
+            notes.Add(RestoreDriveLetters(outcome.Disk, outcome.NewStartBytes, outcome.MountPoints));
+        }
+        catch (StorageException ex)
+        {
+            notes.Add($"Laufwerksbuchstaben bitte prüfen: {ex.Message}");
+        }
+        if (outcome.ReenableWinre)
+            notes.Add(RunReagentc("/enable", mustSucceed: false));
+        return string.Join("; ", notes.Where(n => n.Length > 0));
+    }
+
+    private string RestoreDriveLetters(uint disk, ulong offset, IReadOnlyList<string> wanted)
+    {
+        var letters = wanted.Where(IsDriveLetter).Select(l => l.ToUpperInvariant()).ToList();
+        CimInstance? partition = null;
+        // The volume arrives asynchronously after the partition table changed.
+        for (var attempt = 0; attempt < 20 && partition is null; attempt++)
+        {
+            try
+            {
+                partition = FindPartition(disk, offset);
+            }
+            catch (StorageException)
+            {
+                Thread.Sleep(500);
+                UpdateCache();
+            }
+        }
+        if (partition is null)
+            throw new StorageException("Partition nach dem Verschieben nicht gefunden");
+
+        var current = (partition.CimInstanceProperties["AccessPaths"]?.Value as string[] ?? [])
+            .Where(IsDriveLetter).Select(l => l.ToUpperInvariant()).ToList();
+        foreach (var extra in current.Except(letters))
+            Invoke(partition, "RemoveAccessPath", ("AccessPath", extra, CimType.String));
+        foreach (var missing in letters.Except(current))
+            Invoke(FindPartition(disk, offset), "AddAccessPath", ("AccessPath", missing, CimType.String));
+        return letters.Count > 0 ? $"Laufwerksbuchstabe {string.Join(", ", letters.Select(l => l.TrimEnd('\\')))} beibehalten" : "";
+    }
+
+    private static bool IsDriveLetter(string path) => path.Length == 3 && path[1] == ':' && path[2] == '\\';
+
+    private static string RunReagentc(string argument, bool mustSucceed)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "reagentc.exe"), argument)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(psi) ?? throw new StorageException("reagentc konnte nicht gestartet werden");
+            var output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            if (p.ExitCode == 0)
+                return argument == "/enable" ? "WinRE wieder aktiviert" : "WinRE deaktiviert";
+            var message = $"reagentc {argument} meldet Code {p.ExitCode}: {output.Trim()}";
+            if (mustSucceed)
+                throw new StorageException(message + ". Es wurde nichts verändert.");
+            return message;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            if (mustSucceed)
+                throw new StorageException($"reagentc nicht verfügbar: {ex.Message}");
+            return $"reagentc nicht verfügbar: {ex.Message}";
+        }
     }
 
     // ---------------------------------------------------------------- lookup

@@ -37,6 +37,9 @@
             </AppBarButton>
             <AppBarButton x:Name="NewButton" Icon="Add" Label="Neu …" IsEnabled="False" Click="New_Click" />
             <AppBarButton x:Name="ResizeButton" Icon="FullScreen" Label="Größe ändern …" IsEnabled="False" Click="Resize_Click" />
+            <AppBarButton x:Name="MoveButton" Label="Verschieben …" IsEnabled="False" Click="Move_Click">
+                <AppBarButton.Icon><FontIcon Glyph="&#xE7C2;" /></AppBarButton.Icon>
+            </AppBarButton>
             <AppBarButton x:Name="FormatButton" Icon="Edit" Label="Formatieren …" IsEnabled="False" Click="Format_Click" />
             <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Löschen" IsEnabled="False" Click="Delete_Click" />
             <AppBarSeparator />

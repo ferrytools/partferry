@@ -78,6 +78,7 @@ pub enum PendingChange {
     New,
     Formatted,
     Resized,
+    Moved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

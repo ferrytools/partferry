@@ -11,15 +11,20 @@ using Partferry.Worker;
 // anything is changed. If any touched disk changed since the UI built the plan
 // (fingerprint mismatch), nothing is executed.
 
+//   Partferry.Worker.exe --resume --result <result.json>
+//
+// --resume continues an interrupted partition move from its journal.
+
 string? planPath = null, resultPath = null;
+var resume = args.Contains("--resume");
 for (var i = 0; i < args.Length - 1; i++)
 {
     if (args[i] == "--plan") planPath = args[i + 1];
     if (args[i] == "--result") resultPath = args[i + 1];
 }
-if (planPath is null || resultPath is null)
+if ((planPath is null && !resume) || resultPath is null)
 {
-    Console.Error.WriteLine("usage: Partferry.Worker --plan <plan.json> --result <result.json>");
+    Console.Error.WriteLine("usage: Partferry.Worker (--plan <plan.json> | --resume) --result <result.json>");
     return 2;
 }
 
@@ -34,7 +39,31 @@ try
             throw new StorageException("Der Worker benötigt Administratorrechte.");
     }
 
-    var plan = JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath), EngineJson.Options)
+    if (resume)
+    {
+        Console.WriteLine("Unterbrochene Verschiebung wird fortgesetzt …");
+        var outcome = Engine.Resume(Engine.JournalPath);
+        string message;
+        if (outcome is null)
+        {
+            message = "Es gab keine unterbrochene Verschiebung.";
+        }
+        else
+        {
+            using var api = new StorageApi();
+            message = "Verschiebung abgeschlossen; " + api.AfterMove(outcome);
+        }
+        result.Steps.Add(new WorkerStepResult(0, "Unterbrochene Verschiebung fortsetzen", true, message));
+        result = result with { Ok = true };
+        Save();
+        Console.WriteLine(message);
+        return 0;
+    }
+
+    if (Engine.ReadJournal(Engine.JournalPath) is not null)
+        throw new StorageException("Es gibt eine unterbrochene Verschiebung. Bitte zuerst fortsetzen.");
+
+    var plan = JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath!), EngineJson.Options)
                ?? throw new StorageException("Leere Plandatei");
 
     var live = Engine.EnumerateDisks();
@@ -49,7 +78,7 @@ try
                 "Bitte aktualisieren und die Operationen erneut einplanen.");
     }
 
-    using var storage = new StorageApi();
+    using var storage = new StorageApi { LiveDisks = live };
     foreach (var step in check.Steps)
     {
         Console.WriteLine($"[{step.Index + 1}/{check.Steps.Count}] {step.Description}");

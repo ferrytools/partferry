@@ -67,7 +67,9 @@ public sealed partial class MainWindow : Window
             _images.Clear();
             _images.AddRange(images);
             Replan();
-            if (!IsElevated())
+            if (Engine.ReadJournal(Engine.JournalPath) is { } journal)
+                ShowResumeOffer(journal);
+            else if (!IsElevated())
                 ShowMessage(InfoBarSeverity.Informational, "Ohne Administratorrechte",
                     "Die Anzeige funktioniert vollständig. Dateisysteme von Partitionen ohne Laufwerk " +
                     "(z. B. EFI) werden nur mit Administratorrechten erkannt. Zum Anwenden fragt Windows nach Adminrechten.");
@@ -98,6 +100,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowMessage(InfoBarSeverity severity, string title, string message)
     {
+        MessageBar.ActionButton = null;
         MessageBar.Severity = severity;
         MessageBar.Title = title;
         MessageBar.Message = message;
@@ -225,6 +228,9 @@ public sealed partial class MainWindow : Window
         FormatButton.IsEnabled = editable && partition is not null && !partition.IsSystem
                                  && partition.Role != PartitionRole.MicrosoftReserved;
         ResizeButton.IsEnabled = editable && partition?.Filesystem == "NTFS";
+        MoveButton.IsEnabled = editable && partition is { IsSystem: false, Logical: false } && partition.Pending != PendingChange.New
+                               && partition.Role is not (PartitionRole.Extended or PartitionRole.MicrosoftReserved)
+                               && !(disk!.IsSystemDisk && partition.Role == PartitionRole.EfiSystem);
 
         UndoButton.IsEnabled = _queue.Count > 0;
         ApplyButton.IsEnabled = _queue.Count > 0 && _plan?.Error is null;
@@ -381,6 +387,99 @@ public sealed partial class MainWindow : Window
         Enqueue(Operation.Resize(number, p.StartBytes, newMiB * MiB));
     }
 
+    private async void Move_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } disk || _selected is not Partition p)
+            return;
+
+        // Free space directly before and after the partition (within 1 MiB alignment slack).
+        var before = disk.Unallocated.FirstOrDefault(r => !r.Logical && r.EndBytes <= p.StartBytes && p.StartBytes - r.EndBytes < MiB);
+        var after = disk.Unallocated.FirstOrDefault(r => !r.Logical && r.StartBytes >= p.EndBytes && r.StartBytes - p.EndBytes < MiB);
+        if (before is null && after is null)
+        {
+            ShowMessage(InfoBarSeverity.Warning, "Kein Platz zum Verschieben",
+                "Direkt vor oder nach der Partition ist kein freier Bereich.");
+            return;
+        }
+        var lowest = (before?.StartBytes ?? p.StartBytes + MiB - 1) / MiB * MiB;
+        var highest = ((after?.EndBytes ?? p.EndBytes) - p.SizeBytes) / MiB * MiB;
+        if (highest < lowest)
+        {
+            ShowMessage(InfoBarSeverity.Warning, "Kein Platz zum Verschieben", "Der angrenzende freie Bereich ist zu klein.");
+            return;
+        }
+        // Partitions that do not start on a MiB boundary are aligned by the move.
+        var currentBeforeMiB = p.StartBytes > lowest ? (p.StartBytes - lowest) / MiB : 0;
+        var maxBeforeMiB = (highest - lowest) / MiB;
+
+        var box = MegabyteBox("Freier Platz davor (MB)", 0, maxBeforeMiB, currentBeforeMiB);
+        var slider = new Slider { Minimum = 0, Maximum = maxBeforeMiB, Value = currentBeforeMiB, StepFrequency = 1 };
+        var summary = Hint("");
+        void Sync(double v)
+        {
+            var beforeMiB = (ulong)Math.Round(v);
+            summary.Text = $"Davor: {ByteSize.Format(beforeMiB * MiB)} frei · danach: {ByteSize.Format((maxBeforeMiB - beforeMiB) * MiB)} frei";
+        }
+        slider.ValueChanged += (_, args) =>
+        {
+            if (Math.Abs(box.Value - args.NewValue) >= 1)
+                box.Value = args.NewValue;
+            Sync(args.NewValue);
+        };
+        box.ValueChanged += (_, args) =>
+        {
+            if (double.IsNaN(args.NewValue))
+                return;
+            slider.Value = args.NewValue;
+            Sync(args.NewValue);
+        };
+        Sync(currentBeforeMiB);
+
+        var content = Form(
+            Hint($"{Describe(p)} ({ByteSize.Format(p.SizeBytes)}) wird innerhalb des angrenzenden freien Platzes verschoben."),
+            slider, box, summary,
+            Hint("Tipp: Um C: zu vergrößern, die Wiederherstellungspartition ganz nach hinten schieben " +
+                 "(„Freier Platz davor“ auf das Maximum) und danach C: vergrößern."));
+        if (!await ShowDialogAsync($"Verschieben: {Describe(p)}", content, "Einplanen"))
+            return;
+        var newBefore = (ulong)Math.Round(double.IsNaN(box.Value) ? currentBeforeMiB : box.Value);
+        var newStart = lowest + newBefore * MiB;
+        if (newStart == p.StartBytes)
+            return;
+        Enqueue(Operation.Move(number, p.StartBytes, newStart));
+    }
+
+    private void ShowResumeOffer(MoveJournal journal)
+    {
+        ShowMessage(InfoBarSeverity.Warning, "Unterbrochene Verschiebung",
+            $"Auf Datenträger {journal.DiskNumber} wurde eine Verschiebung unterbrochen ({journal.Progress:P0} kopiert). " +
+            "Die Partition ist bis zum Abschluss ausgeblendet. Bitte jetzt fortsetzen.");
+        var button = new Button { Content = "Fortsetzen" };
+        button.Click += async (_, _) => await RunWorkerAsync(["--resume"], "Verschiebung wird fortgesetzt …");
+        MessageBar.ActionButton = button;
+    }
+
+    /// <summary>Shows the move progress from the journal while the worker runs.</summary>
+    private async Task WatchProgressAsync(Process process)
+    {
+        while (!process.HasExited)
+        {
+            await Task.Delay(500);
+            MoveJournal? journal = null;
+            try
+            {
+                journal = Engine.ReadJournal(Engine.JournalPath);
+            }
+            catch (EngineException)
+            {
+                // Journal is being replaced right now; try again.
+            }
+            if (journal is not null)
+                MessageBar.Message = $"Verschiebe Partition auf Datenträger {journal.DiskNumber}: {journal.Progress:P0} " +
+                                     $"({ByteSize.Format(journal.Done)} von {ByteSize.Format(journal.Plan.Size)}). Rechner bitte nicht ausschalten.";
+        }
+    }
+
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
         if (_plan is null || _queue.Count == 0 || _plan.Error is not null)
@@ -398,24 +497,39 @@ public sealed partial class MainWindow : Window
         if (!await ShowDialogAsync("Operationen anwenden?", new ScrollViewer { Content = list, MaxHeight = 420 }, "Jetzt anwenden"))
             return;
 
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Partferry");
+        Directory.CreateDirectory(dir);
+        var planPath = System.IO.Path.Combine(dir, $"plan-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(
+            new PlanFile { Operations = _queue.ToList(), Fingerprints = _plan.Fingerprints }, EngineJson.Options));
+        try
+        {
+            await RunWorkerAsync(["--plan", planPath], "Wird angewendet …");
+        }
+        finally
+        {
+            TryDelete(planPath);
+        }
+    }
+
+    /// <summary>Starts the elevated worker, waits for it and reloads the layout.</summary>
+    private async Task RunWorkerAsync(string[] arguments, string title)
+    {
         var worker = System.IO.Path.Combine(AppContext.BaseDirectory, "Partferry.Worker.exe");
         if (!File.Exists(worker))
         {
             ShowMessage(InfoBarSeverity.Error, "Worker fehlt", $"{worker} wurde nicht gefunden.");
             return;
         }
-
         var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Partferry");
         Directory.CreateDirectory(dir);
-        var id = Guid.NewGuid().ToString("N");
-        var planPath = System.IO.Path.Combine(dir, $"plan-{id}.json");
-        var resultPath = System.IO.Path.Combine(dir, $"result-{id}.json");
-        await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(
-            new PlanFile { Operations = _queue.ToList(), Fingerprints = _plan.Fingerprints }, EngineJson.Options));
+        var resultPath = System.IO.Path.Combine(dir, $"result-{Guid.NewGuid():N}.json");
+        var args = string.Join(" ", arguments.Select(a => a.StartsWith("--", StringComparison.Ordinal) ? a : $"\"{a}\""))
+                   + $" --result \"{resultPath}\"";
 
         Busy.IsActive = true;
         ApplyButton.IsEnabled = false;
-        ShowMessage(InfoBarSeverity.Informational, "Wird angewendet …", "Bitte warten, bis alle Operationen abgeschlossen sind.");
+        ShowMessage(InfoBarSeverity.Informational, title, "Bitte warten, bis alle Operationen abgeschlossen sind.");
         (InfoBarSeverity Severity, string Title, string Message)? outcome = null;
         try
         {
@@ -423,24 +537,26 @@ public sealed partial class MainWindow : Window
             {
                 UseShellExecute = true,
                 Verb = "runas",
-                Arguments = $"--plan \"{planPath}\" --result \"{resultPath}\"",
+                Arguments = args,
                 WindowStyle = ProcessWindowStyle.Hidden,
             }) ?? throw new InvalidOperationException("Worker konnte nicht gestartet werden.");
-            await process.WaitForExitAsync();
+            await Task.WhenAll(process.WaitForExitAsync(), WatchProgressAsync(process));
 
             var result = File.Exists(resultPath)
                 ? JsonSerializer.Deserialize<WorkerResult>(await File.ReadAllTextAsync(resultPath), EngineJson.Options)
                 : null;
             if (result is { Ok: true })
             {
-                outcome = (InfoBarSeverity.Success, "Fertig", $"{result.Steps.Count} Operation(en) erfolgreich ausgeführt.");
+                var details = string.Join(" ", result.Steps.Select(s => s.Message).Where(m => !string.IsNullOrEmpty(m)));
+                outcome = (InfoBarSeverity.Success, "Fertig",
+                    $"{result.Steps.Count} Operation(en) erfolgreich ausgeführt. {details}".Trim());
             }
             else
             {
                 var done = result?.Steps.Count(s => s.Ok) ?? 0;
                 outcome = (InfoBarSeverity.Error, "Fehler beim Anwenden",
                     $"{result?.Error ?? $"Worker beendet mit Code {process.ExitCode}."} " +
-                    (done > 0 ? $"{done} Operation(en) wurden vorher erfolgreich ausgeführt." : "Es wurde nichts verändert."));
+                    (done > 0 ? $"{done} Operation(en) wurden vorher erfolgreich ausgeführt." : ""));
             }
             _queue.Clear();
         }
@@ -455,7 +571,6 @@ public sealed partial class MainWindow : Window
         finally
         {
             Busy.IsActive = false;
-            TryDelete(planPath);
             TryDelete(resultPath);
             UpdateCommands();
         }
@@ -463,7 +578,11 @@ public sealed partial class MainWindow : Window
         if (outcome is { } o)
         {
             await LoadAsync();
-            ShowMessage(o.Severity, o.Title, o.Message);
+            // An interrupted move takes precedence over the result message.
+            if (Engine.ReadJournal(Engine.JournalPath) is { } journal)
+                ShowResumeOffer(journal);
+            else
+                ShowMessage(o.Severity, o.Title, o.Message);
         }
     }
 
@@ -569,6 +688,7 @@ public sealed partial class MainWindow : Window
         PendingChange.New => "neu",
         PendingChange.Formatted => "wird formatiert",
         PendingChange.Resized => "Größe geändert",
+        PendingChange.Moved => "verschoben",
         _ => null,
     };
 

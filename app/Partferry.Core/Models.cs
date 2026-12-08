@@ -33,6 +33,7 @@ public enum PendingChange
     [JsonStringEnumMemberName("new")] New,
     [JsonStringEnumMemberName("formatted")] Formatted,
     [JsonStringEnumMemberName("resized")] Resized,
+    [JsonStringEnumMemberName("moved")] Moved,
 }
 
 public sealed record Region(ulong StartBytes, ulong SizeBytes, bool Logical = false)
@@ -139,6 +140,16 @@ public static class EngineJson
         var env = JsonSerializer.Deserialize<EngineEnvelope<T>>(json, Options)
                   ?? throw new EngineException("Leere Antwort der Engine");
         if (!env.Ok || env.Data is null)
+            throw new EngineException(env.Error ?? "Unbekannter Fehler der Engine");
+        return env.Data;
+    }
+
+    /// <summary>Like <see cref="Unwrap{T}"/>, but <c>"data": null</c> is a valid result.</summary>
+    public static T? UnwrapNullable<T>(string json) where T : class
+    {
+        var env = JsonSerializer.Deserialize<EngineEnvelope<T>>(json, Options)
+                  ?? throw new EngineException("Leere Antwort der Engine");
+        if (!env.Ok)
             throw new EngineException(env.Error ?? "Unbekannter Fehler der Engine");
         return env.Data;
     }

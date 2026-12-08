@@ -13,6 +13,7 @@ public sealed record Operation
     public ulong? StartBytes { get; init; }
     public ulong? SizeBytes { get; init; }
     public ulong? NewSizeBytes { get; init; }
+    public ulong? NewStartBytes { get; init; }
     public string? Filesystem { get; init; }
     public string? Label { get; init; }
     /// <summary>"auto", "none" or a single letter.</summary>
@@ -36,6 +37,9 @@ public sealed record Operation
 
     public static Operation Resize(uint disk, ulong start, ulong newSize) =>
         new() { Op = "resize", Disk = disk, StartBytes = start, NewSizeBytes = newSize };
+
+    public static Operation Move(uint disk, ulong start, ulong newStart) =>
+        new() { Op = "move", Disk = disk, StartBytes = start, NewStartBytes = newStart };
 }
 
 public sealed record PlanStep(int Index, string Description, IReadOnlyList<string> Warnings);
@@ -69,3 +73,30 @@ public sealed record WorkerResult
 public sealed record WorkerStepResult(int Index, string Description, bool Ok, string? Message);
 
 internal sealed record PlanInput(IReadOnlyList<Disk> Disks, IReadOnlyList<Operation> Operations);
+
+/// <summary>Request for <see cref="Engine.Move"/> (mirrors MoveRequest in engine/src/windows_move.rs).</summary>
+public sealed record MoveRequest(uint Disk, ulong StartBytes, ulong NewStartBytes, string JournalPath, bool ReenableWinre);
+
+public sealed record MoveOutcome
+{
+    public IReadOnlyList<string> Notes { get; init; } = [];
+    public IReadOnlyList<string> MountPoints { get; init; } = [];
+    public bool ReenableWinre { get; init; }
+    public uint Disk { get; init; }
+    public ulong NewStartBytes { get; init; }
+}
+
+public sealed record CopyPlan(ulong OldStart, ulong NewStart, ulong Size, uint SectorSize, ulong Chunk, ulong Interval);
+
+/// <summary>State of an interrupted or running move (engine/src/mover.rs).</summary>
+public sealed record MoveJournal
+{
+    public string State { get; init; } = "";
+    public uint DiskNumber { get; init; }
+    public required CopyPlan Plan { get; init; }
+    public ulong Done { get; init; }
+    public string? Filesystem { get; init; }
+    public IReadOnlyList<string> MountPoints { get; init; } = [];
+
+    public double Progress => Plan.Size == 0 ? 0 : Math.Clamp((double)Done / Plan.Size, 0, 1);
+}
