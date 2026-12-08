@@ -3,8 +3,8 @@ engine/target/
 engine/disks.json
 
 # .NET
-bin/
-obj/
+app/**/bin/
+app/**/obj/
 *.user
 .vs/
 TestResults/
