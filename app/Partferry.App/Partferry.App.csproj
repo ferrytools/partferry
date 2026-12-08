@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>Partferry.App</RootNamespace>
+    <AssemblyName>Partferry</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <!-- Unpackaged desktop app; Windows App SDK runtime is shipped alongside the exe. -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0</Version>
+    <Product>Partferry</Product>
+    <Company>ferrytools</Company>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.*" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Partferry.Core\Partferry.Core.csproj" />
+  </ItemGroup>
+
+  <!-- Native engine, built with cargo build (release) in the engine folder. -->
+  <PropertyGroup>
+    <EngineDll>$(MSBuildThisFileDirectory)..\..\engine\target\release\partferry_engine.dll</EngineDll>
+    <EngineDll Condition="!Exists('$(EngineDll)')">$(MSBuildThisFileDirectory)..\..\engine\target\debug\partferry_engine.dll</EngineDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="WarnMissingEngine" BeforeTargets="Build" Condition="!Exists('$(EngineDll)')">
+    <Warning Text="partferry_engine.dll not found – run 'cargo build --release' in the engine folder first." />
+  </Target>
+
+</Project>

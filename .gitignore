@@ -1,0 +1,15 @@
+# Rust
+engine/target/
+engine/disks.json
+
+# .NET
+app/**/bin/
+app/**/obj/
+*.user
+.vs/
+TestResults/
+
+# Disk images used for local testing
+*.img
+*.vhd
+*.vhdx
