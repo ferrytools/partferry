@@ -183,7 +183,10 @@ pub fn plan(input: PlanInput) -> PlanOutput {
 
     let mut steps = Vec::new();
     let mut error = None;
-    let mut online_seen = false;
+    // Online steps may come before and after one block of boot-mode steps:
+    // online → restart into the boot environment → online again.
+    let mut boot_block_done = false;
+    let mut in_boot_block = false;
     for (index, op) in input.operations.iter().enumerate() {
         let reboot = is_boot_mode_op(&disks, op);
         if reboot && !input.allow_boot_mode {
@@ -195,16 +198,19 @@ pub fn plan(input: PlanInput) -> PlanOutput {
             });
             break;
         }
-        if reboot && online_seen {
+        if reboot && boot_block_done {
             error = Some(PlanError {
                 index,
-                message: "Operationen mit Neustart müssen am Anfang der Warteschlange stehen. \
-                          Bitte zuerst diese einplanen und danach die übrigen."
+                message: "Es ist nur ein Neustart pro Durchgang möglich: Schritte im Boot-Modus bitte direkt \
+                          hintereinander einplanen."
                     .into(),
             });
             break;
         }
-        online_seen |= !reboot;
+        if in_boot_block && !reboot {
+            boot_block_done = true;
+        }
+        in_boot_block = reboot;
         match apply(&mut disks, op) {
             Ok((description, mut warnings)) => {
                 if reboot {
@@ -1335,9 +1341,17 @@ mod tests {
         assert_eq!(out.disks[0].partitions[2].start_bytes, 117 * MIB);
         assert_eq!(out.disks[0].partitions[2].size_bytes, 50 * GIB);
 
+        // Online steps before the boot block are fine (e.g. delete the partition in front of C: first).
         let label = Operation::SetLabel { disk: 0, start_bytes: 1117 * MIB, label: "X".into() };
-        let out = input(vec![label, mv], true);
-        assert!(out.error.unwrap().message.contains("am Anfang"));
+        let out = input(vec![label.clone(), mv.clone()], true);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert!(!out.steps[0].requires_reboot && out.steps[1].requires_reboot);
+
+        // …but only one boot block per run.
+        let back = Operation::Move { disk: 0, start_bytes: 117 * MIB, new_start_bytes: 1117 * MIB };
+        let relabel = Operation::SetLabel { disk: 0, start_bytes: 117 * MIB, label: "Y".into() };
+        let out = input(vec![mv, relabel, back], true);
+        assert!(out.error.unwrap().message.contains("nur ein Neustart"));
     }
 
     #[test]

@@ -108,25 +108,28 @@ try
                 "Bitte aktualisieren und die Operationen erneut einplanen.");
     }
 
-    // Steps that need the boot environment come first (the engine enforces that):
-    // prepare it and hand over everything else for after the restart.
-    var bootSteps = check.Steps.TakeWhile(planned => planned.RequiresReboot).ToList();
-    if (bootSteps.Count > 0)
-    {
-        var bootOps = bootSteps.Select(planned => plan.Operations[planned.Index]).ToList();
-        var remaining = plan.Operations.Skip(bootSteps.Count).ToList();
-        var message = new BootMode().Prepare(bootOps, remaining, live, selfTest: false);
-        foreach (var planned in bootSteps)
-            result.Steps.Add(new WorkerStepResult(planned.Index, planned.Description, true, "wird nach dem Neustart ausgeführt"));
-        result = result with { Ok = true, RebootRequired = true };
-        Save();
-        Console.WriteLine(message);
-        return 0;
-    }
-
+    // Online steps run now. When the first boot-mode step is reached, the boot
+    // environment is prepared for that block and everything after it is handed
+    // over for after the restart (the engine allows only one such block).
     using var storage = new StorageApi { LiveDisks = live };
-    foreach (var step in check.Steps)
+    for (var i = 0; i < check.Steps.Count; i++)
     {
+        var step = check.Steps[i];
+        if (step.RequiresReboot)
+        {
+            var bootSteps = check.Steps.Skip(i).TakeWhile(planned => planned.RequiresReboot).ToList();
+            var bootOps = bootSteps.Select(planned => plan.Operations[planned.Index]).ToList();
+            var remaining = plan.Operations.Skip(bootSteps[^1].Index + 1).ToList();
+            var current = i == 0 ? live : Engine.EnumerateDisks();
+            var bootMessage = new BootMode().Prepare(bootOps, remaining, current, selfTest: false);
+            foreach (var planned in bootSteps)
+                result.Steps.Add(new WorkerStepResult(planned.Index, planned.Description, true, "wird nach dem Neustart ausgeführt"));
+            result = result with { Ok = true, RebootRequired = true };
+            Save();
+            Console.WriteLine(bootMessage);
+            return 0;
+        }
+
         Console.WriteLine($"[{step.Index + 1}/{check.Steps.Count}] {step.Description}");
         try
         {
