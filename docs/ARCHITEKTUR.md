@@ -76,6 +76,8 @@ Panics werden in der Engine abgefangen und als Fehler gemeldet.
 | `pf_plan(input)` | Warteschlange simulieren und prüfen, Vorschau und Fingerprints |
 | `pf_move(input)` | Partition verschieben (Adminrechte, blockiert bis fertig) |
 | `pf_resume(path)` | unterbrochene Verschiebung fortsetzen |
+| `pf_format_fat32(input)` | FAT32 mit eigenem Formatierer (für Partitionen über 32 GB) |
+| `pf_copy(input)` | Inhalt einer Partition sektorweise in eine neue Partition kopieren |
 | `pf_journal(path)` | Journal lesen (Fortschritt, Fortsetzen-Hinweis; ohne Adminrechte) |
 | `pf_free_string(s)` | Speicher freigeben |
 
@@ -129,7 +131,10 @@ echte Daten (mit Prüfsummen und chkdsk), einmal mit simuliertem Absturz und For
 | NTFS verkleinern (auch C:) | ✅ | `FSCTL_SHRINK_VOLUME`; unverschiebbare Dateien (Pagefile, VSS, MFT-Zone) begrenzen |
 | NTFS vergrößern (auch C:) | ✅ | `FSCTL_EXTEND_VOLUME`, nur nach rechts in freien Platz |
 | Partition anlegen / löschen / formatieren | ✅ | FAT32 > 32 GB mit eigenem Formatter |
-| Datenpartition verschieben | ✅ | siehe oben; Kopieren folgt |
+| Datenpartition verschieben | ✅ | siehe oben |
+| Partition kopieren | ✅ | Quelle wird gesperrt, Ziel-Partition per Storage API angelegt, Inhalt sektorweise kopiert |
+| FAT32 über 32 GB | ✅ | eigener Formatierer bis 2 TB (`engine/src/fat32.rs`, gegen `fsck.fat` und `chkdsk` getestet) |
+| Bezeichnung / Laufwerksbuchstabe ändern | ✅ | `SetVolumeLabelW`, `MSFT_Partition.Add/RemoveAccessPath` |
 | Wiederherstellungspartition verschieben | ✅ | `reagentc /disable`, verschieben, `reagentc /enable` |
 | Systempartition nach links vergrößern | ❌ | Startsektor von C: ändert sich → Boot-Modus |
 | Volumes mit gesperrten Dateien verschieben | ❌ | Boot-Modus |
@@ -143,5 +148,5 @@ echte Daten (mit Prüfsummen und chkdsk), einmal mit simuliertem Absturz und For
 3. **Meilenstein 3 – Verschieben** ✅: Datenpartitionen und Wiederherstellungspartition verschieben,
    Journal mit Fortsetzen nach Unterbrechung
 4. **Meilenstein 4 – Boot-Modus**: native NT-Anwendung über `BootExecute`
-5. **Später**: Laufwerksbuchstaben/Bezeichnungen ändern, Partitionen kopieren, logische
-   MBR-Partitionen, weitere Dateisysteme (ext4 u. a.), MBR↔GPT-Konvertierung, Klonen
+5. **Später**: logische MBR-Partitionen, weitere Dateisysteme (ext4 u. a.),
+   MBR↔GPT-Konvertierung, Klonen ganzer Datenträger

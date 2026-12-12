@@ -20,6 +20,8 @@ public sealed record Operation
     public string? DriveLetter { get; init; }
     /// <summary>For <c>initialize</c>: "gpt" or "mbr".</summary>
     public string? Style { get; init; }
+    public uint? TargetDisk { get; init; }
+    public ulong? TargetStartBytes { get; init; }
 
     public static Operation Initialize(uint disk, string style) => new() { Op = "initialize", Disk = disk, Style = style };
 
@@ -40,6 +42,21 @@ public sealed record Operation
 
     public static Operation Move(uint disk, ulong start, ulong newStart) =>
         new() { Op = "move", Disk = disk, StartBytes = start, NewStartBytes = newStart };
+
+    public static Operation Copy(uint disk, ulong start, uint targetDisk, ulong targetStart, string driveLetter) =>
+        new()
+        {
+            Op = "copy", Disk = disk, StartBytes = start, TargetDisk = targetDisk, TargetStartBytes = targetStart,
+            DriveLetter = driveLetter,
+        };
+
+    /// <summary>Empty label removes it. JSON tag is <c>setLabel</c>.</summary>
+    public static Operation SetLabel(uint disk, ulong start, string label) =>
+        new() { Op = "setLabel", Disk = disk, StartBytes = start, Label = label };
+
+    /// <summary>A letter or "none".</summary>
+    public static Operation SetDriveLetter(uint disk, ulong start, string driveLetter) =>
+        new() { Op = "setDriveLetter", Disk = disk, StartBytes = start, DriveLetter = driveLetter };
 }
 
 public sealed record PlanStep(int Index, string Description, IReadOnlyList<string> Warnings);
@@ -99,4 +116,13 @@ public sealed record MoveJournal
     public IReadOnlyList<string> MountPoints { get; init; } = [];
 
     public double Progress => Plan.Size == 0 ? 0 : Math.Clamp((double)Done / Plan.Size, 0, 1);
+}
+
+public sealed record FormatRequest(uint Disk, ulong StartBytes, string? Label);
+
+public sealed record CopyRequest(uint Disk, ulong StartBytes, uint TargetDisk, ulong TargetStartBytes);
+
+public sealed record RawOutcome
+{
+    public IReadOnlyList<string> Notes { get; init; } = [];
 }

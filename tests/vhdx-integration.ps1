@@ -207,9 +207,60 @@ try {
     & $Worker --resume --result (Join-Path $work 'resume2.json') | Out-Host
     Assert ($LASTEXITCODE -eq 0) 'Fortsetzen ohne Journal ist harmlos'
 
+    Write-Host '== 10. Bezeichnung und Laufwerksbuchstaben ändern'
+    $b = (Get-DataPartitions)[0]
+    $used = (Get-PSDrive -PSProvider FileSystem).Name
+    $newLetter = @('P', 'Q', 'R', 'S', 'T', 'U') | Where-Object { $_ -notin $used } | Select-Object -First 1
+    Invoke-Plan @(
+        @{ op = 'setLabel'; disk = $diskNumber; startBytes = [uint64]$b.startBytes; label = 'UMBENANNT' },
+        @{ op = 'setDriveLetter'; disk = $diskNumber; startBytes = [uint64]$b.startBytes; driveLetter = $newLetter }
+    ) | Out-Null
+    $b = (Get-DataPartitions)[0]
+    Assert ($b.label -eq 'UMBENANNT') 'Bezeichnung geändert'
+    Assert ((Get-Letter $b) -eq "${newLetter}:\") "Laufwerksbuchstabe jetzt ${newLetter}:"
+    $letter = "${newLetter}:\"
+    Assert (((Get-Hashes $letter) -join ';') -eq ($hashes -join ';')) 'Dateien unter neuem Buchstaben erreichbar'
+
+    Write-Host '== 11. Partition kopieren'
+    $copyStart = [uint64]$b.startBytes + [uint64]$b.sizeBytes
+    $copyStart = [uint64]([math]::Ceiling($copyStart / $MiB) * $MiB)
+    Invoke-Plan @(@{ op = 'copy'; disk = $diskNumber; startBytes = [uint64]$b.startBytes; targetDisk = $diskNumber; targetStartBytes = $copyStart; driveLetter = 'auto' }) | Out-Null
+    $copy = (Get-DataPartitions) | Where-Object { [uint64]$_.startBytes -eq $copyStart }
+    Assert ($null -ne $copy -and $copy.filesystem -eq 'NTFS' -and $copy.label -eq 'UMBENANNT') 'Kopie mit NTFS und gleicher Bezeichnung'
+    $copyLetter = Get-Letter $copy
+    Assert ($null -ne $copyLetter -and $copyLetter -ne $letter) "Kopie als $copyLetter eingebunden"
+    Assert (((Get-Hashes $copyLetter) -join ';') -eq ($hashes -join ';')) 'Prüfsummen der Kopie identisch'
+    Assert-VolumeHealthy $copyLetter
+
+    Write-Host '== 12. FAT32 über 32 GB (eigener Formatierer)'
+    $vhd2 = Join-Path $work 'gross.vhdx'
+    Invoke-Diskpart @("create vdisk file=`"$vhd2`" maximum=49152 type=expandable", "select vdisk file=`"$vhd2`"", 'attach vdisk')
+    $script:vhd2Attached = $true
+    $firstDisk = $script:diskNumber
+    $script:diskNumber = (Get-DiskImage -ImagePath $vhd2 | Get-Disk).Number
+    $big = $script:diskNumber
+    Invoke-Plan @(@{ op = 'initialize'; disk = $big; style = 'gpt' }) | Out-Null
+    $bigStart = [uint64](Get-TestDisk).unallocated[0].startBytes
+    Invoke-Plan @(@{ op = 'create'; disk = $big; startBytes = $bigStart; sizeBytes = 40GB; filesystem = 'FAT32'; label = 'GROSS'; driveLetter = 'auto' }) | Out-Null
+    $fat = (Get-DataPartitions)[0]
+    Assert ($fat.filesystem -eq 'FAT32' -and $fat.label -eq 'GROSS') 'Partition mit 40 GB als FAT32 formatiert'
+    $fatLetter = Get-Letter $fat
+    Assert ($null -ne $fatLetter) "FAT32-Partition als $fatLetter eingebunden"
+    Assert ((Get-Volume -DriveLetter $fatLetter[0]).Size -gt 39GB) 'Windows meldet die volle Größe'
+    [System.Security.Cryptography.RandomNumberGenerator]::Fill($buffer)
+    [IO.File]::WriteAllBytes((Join-Path $fatLetter 'gross.bin'), $buffer)
+    $expected = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($buffer)).Replace('-', '')
+    Assert ((Get-FileHash (Join-Path $fatLetter 'gross.bin') -Algorithm SHA256).Hash -eq $expected) 'Datei auf großem FAT32 geschrieben und gelesen'
+    chkdsk $fatLetter.TrimEnd('\') | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'chkdsk meldet keine Fehler auf FAT32'
+    $script:diskNumber = $firstDisk
+
     Write-Host 'Alle Integrationstests bestanden.' -ForegroundColor Green
 }
 finally {
+    if ($script:vhd2Attached) {
+        try { Invoke-Diskpart @("select vdisk file=`"$vhd2`"", 'detach vdisk') } catch { Write-Warning $_ }
+    }
     try { Invoke-Diskpart @("select vdisk file=`"$vhd`"", 'detach vdisk') } catch { Write-Warning $_ }
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
