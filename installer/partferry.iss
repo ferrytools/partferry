@@ -31,6 +31,8 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\Partferry.exe
+SetupIconFile=..\app\Partferry.App\Assets\partferry.ico
+WizardSmallImageFile=wizard-small-55.bmp,wizard-small-110.bmp
 UninstallDisplayName=Partferry
 CloseApplications=yes
 

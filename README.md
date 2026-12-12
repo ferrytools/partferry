@@ -1,3 +1,5 @@
+<img src="app/Partferry.App/Assets/partferry-256.png" alt="Partferry-Logo" width="96" align="right">
+
 # Partferry
 
 **Ein Partitionsmanager für Windows wie GParted, der im laufenden Betrieb arbeitet.**
