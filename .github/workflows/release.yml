@@ -68,6 +68,8 @@ jobs:
 
       - name: Azure login (OIDC)
         if: env.SIGNING_ENABLED == 'true'
+        # On pull requests a signing problem must not block the test package; on tags it must.
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -81,6 +83,8 @@ jobs:
 
       - name: Sign program files
         if: env.SIGNING_ENABLED == 'true'
+        # On pull requests a signing problem must not block the test package; on tags it must.
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
@@ -113,6 +117,8 @@ jobs:
 
       - name: Sign installer
         if: env.SIGNING_ENABLED == 'true'
+        # On pull requests a signing problem must not block the test package; on tags it must.
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
