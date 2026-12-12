@@ -12,6 +12,8 @@
     <UseWinUI>true</UseWinUI>
     <!-- Unpackaged desktop app; Windows App SDK runtime is shipped alongside the exe. -->
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- Needed so that dotnet publish also generates and copies the PRI/XBF resources of an unpackaged app. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <!-- The worker is shipped next to the app, not referenced as a library. -->
     <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>

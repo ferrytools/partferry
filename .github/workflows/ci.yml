@@ -82,6 +82,12 @@ jobs:
       - name: Build WinUI app
         run: dotnet build app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64
 
+      - name: Smoke test – built app starts
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem app/Partferry.App/bin/x64/Release -Recurse -Filter Partferry.exe | Select-Object -First 1
+          ./tests/smoke-start.ps1 -Exe $exe.FullName
+
       - name: Check that the worker ships with the app
         run: |
           $out = Get-ChildItem app/Partferry.App/bin/x64/Release -Recurse -Filter Partferry.Worker.exe | Select-Object -First 1
