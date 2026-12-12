@@ -145,8 +145,8 @@ freien Platz zu vergrößern. Dafür startet Partferry einmalig eine eigene Umge
    gespeichert und neu gestartet. Partferry zeigt das Ergebnis an, räumt auf und plant die
    übrigen Operationen (z. B. „C: vergrößern“) erneut zur Bestätigung ein.
 
-Grenzen: nur UEFI/GPT; nur „Verschieben“ im Boot-Modus; Operationen mit Neustart müssen am Anfang
-der Warteschlange stehen. Die CI testet pfboot im Testmodus gegen eine VHDX und baut WinRE-Abbild
+Grenzen: nur UEFI/GPT; nur „Verschieben“ im Boot-Modus; ein zusammenhängender Block von Schritten
+mit Neustart pro Durchgang (normale Schritte davor laufen sofort, die danach nach dem Neustart). Die CI testet pfboot im Testmodus gegen eine VHDX und baut WinRE-Abbild
 und BCD-Eintrag zur Probe (falls der Runner WinRE hat) – einen echten Neustart kann sie nicht
 testen. **Vor dem Einsatz auf echter Hardware in einer VM testen.**
 
