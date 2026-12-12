@@ -1,0 +1,8 @@
+# Link the C runtime statically on Windows. pfboot runs inside WinRE/WinPE,
+# which has no Visual C++ runtime (VCRUNTIME140.dll); a dynamically linked
+# binary would not even start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
