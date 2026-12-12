@@ -17,8 +17,9 @@ git tag v0.4.0
 git push origin v0.4.0
 ```
 
-Ohne Tag (manueller Start oder Pull Request mit Änderungen am Installer) baut der Workflow
-nur die Pakete und lädt sie als Artefakt hoch.
+Ohne Tag baut der Workflow nur die Pakete und lädt sie als Artefakt hoch: bei Pull Requests
+(mit Änderungen an Installer, App oder Workflow) signiert, bei manuellem Start unsigniert –
+die Verbundanmeldeinformationen in Azure gelten nur für Tags und Pull Requests.
 
 ## Code-Signing einrichten (einmalig)
 
