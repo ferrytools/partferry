@@ -66,7 +66,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// Handle opened with read/write access, closed on drop.
-struct RwHandle(OwnedHandle);
+pub(crate) struct RwHandle(OwnedHandle);
 
 impl RwHandle {
     fn open(path: &str, flags: u32) -> io::Result<Self> {
@@ -96,7 +96,7 @@ impl RwHandle {
 }
 
 /// `\\.\PhysicalDriveN` with write-through, implementing [`RawDisk`].
-struct PhysicalDisk(RwHandle);
+pub(crate) struct PhysicalDisk(RwHandle);
 
 impl PhysicalDisk {
     fn seek(&self, offset: u64) -> io::Result<()> {
@@ -145,21 +145,21 @@ impl RawDisk for PhysicalDisk {
     }
 }
 
-fn open_disk(number: u32) -> Result<PhysicalDisk, String> {
+pub(crate) fn open_disk(number: u32) -> Result<PhysicalDisk, String> {
     RwHandle::open(&format!(r"\\.\PhysicalDrive{number}"), FILE_FLAG_WRITE_THROUGH)
         .map(PhysicalDisk)
         .map_err(|e| format!("Datenträger {number} kann nicht zum Schreiben geöffnet werden: {e}"))
 }
 
-struct Layout {
+pub(crate) struct Layout {
     raw: Vec<u8>,
     style: PartitionStyle,
     disk_id: String,
-    sector_size: u32,
+    pub(crate) sector_size: u32,
 }
 
 impl Layout {
-    fn read(disk: &PhysicalDisk) -> Result<Self, String> {
+    pub(crate) fn read(disk: &PhysicalDisk) -> Result<Self, String> {
         let raw = ioctl_raw(disk.0.raw(), IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[], LAYOUT_ENTRIES + 32 * PART_SIZE)
             .map_err(err)?;
         let geo = ioctl_raw(disk.0.raw(), IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], 256).map_err(err)?;
@@ -176,7 +176,7 @@ impl Layout {
         u32_at(&self.raw, LAYOUT_COUNT) as usize
     }
 
-    fn entry(&self, i: usize) -> &[u8] {
+    pub(crate) fn entry(&self, i: usize) -> &[u8] {
         let o = LAYOUT_ENTRIES + i * PART_SIZE;
         &self.raw[o..o + PART_SIZE]
     }
@@ -190,7 +190,7 @@ impl Layout {
         u64_at(self.entry(i), PART_START)
     }
 
-    fn length(&self, i: usize) -> u64 {
+    pub(crate) fn length(&self, i: usize) -> u64 {
         u64_at(self.entry(i), PART_LENGTH)
     }
 
@@ -214,7 +214,7 @@ impl Layout {
     }
 
     /// Index of a used entry at `start` (MBR: primary entries only).
-    fn find(&self, start: u64, unique_id: Option<&str>) -> Option<usize> {
+    pub(crate) fn find(&self, start: u64, unique_id: Option<&str>) -> Option<usize> {
         (0..self.count()).find(|&i| {
             self.is_used(i)
                 && self.start(i) == start
@@ -260,7 +260,7 @@ impl Layout {
 }
 
 /// Lock and dismount the volume of a partition so nobody writes to it.
-fn lock_volume(volume_path: &str) -> Result<RwHandle, String> {
+pub(crate) fn lock_volume(volume_path: &str) -> Result<RwHandle, String> {
     let h =
         RwHandle::open(volume_path.trim_end_matches('\\'), 0).map_err(|e| format!("Volume nicht zugreifbar: {e}"))?;
     // Virus scanners or the indexer often hold files open for a moment.

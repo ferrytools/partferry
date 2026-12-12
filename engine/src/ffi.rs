@@ -105,6 +105,52 @@ pub unsafe extern "C" fn pf_move(input: *const c_char) -> *mut c_char {
     })
 }
 
+/// Format a partition as FAT32 with Partferry's own formatter (admin rights).
+/// Input: `{"disk":2,"startBytes":..,"label":"DATEN"}`.
+///
+/// # Safety
+/// `input` must be a valid NUL-terminated UTF-8 string or null.
+#[no_mangle]
+pub unsafe extern "C" fn pf_format_fat32(input: *const c_char) -> *mut c_char {
+    let input = c_string_arg(input);
+    envelope(move || {
+        let input = input.ok_or("input is null or not valid UTF-8")?;
+        #[cfg(windows)]
+        {
+            let req = serde_json::from_str(&input).map_err(|e| format!("invalid format request: {e}"))?;
+            crate::windows_ops::format_fat32(req)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = input;
+            Err::<(), _>("only implemented on Windows".to_string())
+        }
+    })
+}
+
+/// Copy a partition's content into an existing, equally large or larger partition (admin rights).
+/// Input: `{"disk":2,"startBytes":..,"targetDisk":3,"targetStartBytes":..}`.
+///
+/// # Safety
+/// `input` must be a valid NUL-terminated UTF-8 string or null.
+#[no_mangle]
+pub unsafe extern "C" fn pf_copy(input: *const c_char) -> *mut c_char {
+    let input = c_string_arg(input);
+    envelope(move || {
+        let input = input.ok_or("input is null or not valid UTF-8")?;
+        #[cfg(windows)]
+        {
+            let req = serde_json::from_str(&input).map_err(|e| format!("invalid copy request: {e}"))?;
+            crate::windows_ops::copy_partition(req)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = input;
+            Err::<(), _>("only implemented on Windows".to_string())
+        }
+    })
+}
+
 /// Continue an interrupted move. `data` is null if there was nothing to resume.
 ///
 /// # Safety

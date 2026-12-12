@@ -12,9 +12,10 @@ use crate::model::{PendingChange, Region, MIB};
 use crate::types::{GPT_BASIC_DATA, GPT_EFI_SYSTEM, GPT_MS_RESERVED};
 
 pub const GIB: u64 = 1024 * MIB;
-/// Windows refuses to format FAT32 volumes above 32 GiB. A custom formatter
-/// is planned; until then the planner enforces the limit.
-pub const FAT32_MAX: u64 = 32 * GIB;
+/// Windows refuses to format FAT32 volumes above 32 GiB; Partferry's own
+/// formatter (see `fat32.rs`) handles everything up to 2 TiB.
+pub const FAT32_WINDOWS_MAX: u64 = 32 * GIB;
+pub const FAT32_MAX: u64 = 2048 * GIB;
 pub const FAT32_MIN: u64 = 33 * MIB;
 pub const NTFS_MIN: u64 = 8 * MIB;
 /// Safety margin on top of the used space when shrinking.
@@ -66,6 +67,27 @@ pub enum Operation {
         start_bytes: u64,
         new_start_bytes: u64,
     },
+    /// Copy a partition into free space (same or another disk).
+    Copy {
+        disk: u32,
+        start_bytes: u64,
+        target_disk: u32,
+        target_start_bytes: u64,
+        /// `"auto"` (default), `"none"` or a letter.
+        #[serde(default)]
+        drive_letter: Option<String>,
+    },
+    SetLabel {
+        disk: u32,
+        start_bytes: u64,
+        label: String,
+    },
+    /// `"none"` removes all drive letters.
+    SetDriveLetter {
+        disk: u32,
+        start_bytes: u64,
+        drive_letter: String,
+    },
 }
 
 impl Operation {
@@ -76,7 +98,18 @@ impl Operation {
             | Operation::Delete { disk, .. }
             | Operation::Format { disk, .. }
             | Operation::Resize { disk, .. }
-            | Operation::Move { disk, .. } => *disk,
+            | Operation::Move { disk, .. }
+            | Operation::Copy { disk, .. }
+            | Operation::SetLabel { disk, .. }
+            | Operation::SetDriveLetter { disk, .. } => *disk,
+        }
+    }
+
+    /// All disks the operation changes (copy also writes to the target disk).
+    pub fn touched_disks(&self) -> Vec<u32> {
+        match self {
+            Operation::Copy { target_disk, .. } => vec![*target_disk],
+            other => vec![other.disk()],
         }
     }
 }
@@ -133,7 +166,12 @@ pub fn plan(input: PlanInput) -> PlanOutput {
     let fingerprints = input
         .operations
         .iter()
-        .filter_map(|op| disks.iter().find(|d| d.number == Some(op.disk())))
+        .flat_map(|op| {
+            let mut all = op.touched_disks();
+            all.push(op.disk());
+            all
+        })
+        .filter_map(|n| disks.iter().find(|d| d.number == Some(n)))
         .map(|d| (d.number.unwrap(), fingerprint(d)))
         .collect();
 
@@ -161,6 +199,18 @@ fn apply(disks: &mut [Disk], op: &Operation) -> StepResult {
         .filter_map(|m| drive_letter_of(m))
         .collect();
 
+    if let Operation::Copy { disk, start_bytes, target_disk, target_start_bytes, drive_letter } = op {
+        return copy_partition(
+            disks,
+            *disk,
+            *start_bytes,
+            *target_disk,
+            *target_start_bytes,
+            drive_letter.as_deref(),
+            &used_letters,
+        );
+    }
+
     let number = op.disk();
     let disk =
         disks.iter_mut().find(|d| d.number == Some(number)).ok_or(format!("Datenträger {number} nicht gefunden"))?;
@@ -182,6 +232,11 @@ fn apply(disks: &mut [Disk], op: &Operation) -> StepResult {
         }
         Operation::Resize { start_bytes, new_size_bytes, .. } => resize(disk, *start_bytes, *new_size_bytes),
         Operation::Move { start_bytes, new_start_bytes, .. } => move_partition(disk, *start_bytes, *new_start_bytes),
+        Operation::SetLabel { start_bytes, label, .. } => set_label(disk, *start_bytes, label),
+        Operation::SetDriveLetter { start_bytes, drive_letter, .. } => {
+            set_drive_letter(disk, *start_bytes, drive_letter, &used_letters)
+        }
+        Operation::Copy { .. } => unreachable!("handled above"),
     }?;
     recompute_unallocated(disk);
     Ok(result)
@@ -276,7 +331,7 @@ fn validate_fs(fs: &str, size: u64, label: Option<&str>) -> Result<String, Strin
     match canonical {
         "FAT32" if size > FAT32_MAX => {
             return Err(format!(
-                "Windows kann FAT32 nur bis 32 GB formatieren ({} angefordert). Für größere Datenträger exFAT oder NTFS wählen.",
+                "FAT32 ist auf 2 TB begrenzt ({} angefordert). Für größere Partitionen exFAT oder NTFS wählen.",
                 fmt_size(size)
             ))
         }
@@ -562,6 +617,159 @@ fn resize(disk: &mut Disk, start: u64, new_size: u64) -> StepResult {
     Ok((desc, warnings))
 }
 
+/// Parse `"auto"`, `"none"` or a free drive letter.
+fn parse_letter(value: Option<&str>, used: &[char]) -> Result<LetterChoice, String> {
+    match value.unwrap_or("auto") {
+        "auto" | "" => Ok(LetterChoice::Auto),
+        "none" => Ok(LetterChoice::None),
+        l => {
+            let c = l
+                .chars()
+                .next()
+                .filter(|c| c.is_ascii_alphabetic() && l.trim_end_matches([':', '\\']).len() == 1)
+                .map(|c| c.to_ascii_uppercase())
+                .ok_or_else(|| format!("Ungültiger Laufwerksbuchstabe „{l}“."))?;
+            if used.contains(&c) {
+                return Err(format!("Laufwerksbuchstabe {c}: ist bereits vergeben."));
+            }
+            Ok(LetterChoice::Letter(c))
+        }
+    }
+}
+
+enum LetterChoice {
+    Auto,
+    None,
+    Letter(char),
+}
+
+impl LetterChoice {
+    fn describe(&self) -> String {
+        match self {
+            LetterChoice::Auto => "Laufwerksbuchstabe automatisch".into(),
+            LetterChoice::None => "ohne Laufwerksbuchstaben".into(),
+            LetterChoice::Letter(c) => format!("Laufwerk {c}:"),
+        }
+    }
+
+    fn mount_points(&self) -> Vec<String> {
+        match self {
+            LetterChoice::Letter(c) => vec![format!("{c}:\\")],
+            _ => vec![],
+        }
+    }
+}
+
+fn set_label(disk: &mut Disk, start: u64, label: &str) -> StepResult {
+    let i = find_partition(disk, start)?;
+    let p = &disk.partitions[i];
+    let Some(fs) = p.filesystem.clone() else {
+        return Err("Die Partition hat kein Dateisystem, eine Bezeichnung ist nicht möglich.".into());
+    };
+    if !matches!(fs.as_str(), "NTFS" | "FAT32" | "exFAT") {
+        return Err(format!("Bezeichnungen für {fs} werden nicht unterstützt."));
+    }
+    validate_fs(&fs, p.size_bytes, Some(label))?;
+    let desc = if label.is_empty() {
+        format!("Bezeichnung von {} entfernen", describe(disk, p))
+    } else {
+        format!("Bezeichnung von {} in „{label}“ ändern", describe(disk, p))
+    };
+    disk.partitions[i].label = (!label.is_empty()).then(|| label.to_string());
+    Ok((desc, vec![]))
+}
+
+fn set_drive_letter(disk: &mut Disk, start: u64, letter: &str, used: &[char]) -> StepResult {
+    let i = find_partition(disk, start)?;
+    let p = &disk.partitions[i];
+    if p.is_system {
+        return Err("Der Laufwerksbuchstabe der Windows-Systempartition kann nicht geändert werden.".into());
+    }
+    if p.filesystem.is_none() {
+        return Err("Ohne Dateisystem kann kein Laufwerksbuchstabe vergeben werden.".into());
+    }
+    let own: Vec<char> = p.mount_points.iter().filter_map(|m| drive_letter_of(m)).collect();
+    let others: Vec<char> = used.iter().copied().filter(|c| !own.contains(c)).collect();
+    let choice = match parse_letter(Some(letter), &others)? {
+        LetterChoice::Auto => return Err("Bitte einen bestimmten Laufwerksbuchstaben oder „keiner“ wählen.".into()),
+        c => c,
+    };
+    let desc = match &choice {
+        LetterChoice::None => format!("Laufwerksbuchstaben von {} entfernen", describe(disk, p)),
+        c => format!("{} erhält {}", describe(disk, p), c.describe()),
+    };
+    let mut warnings = vec![];
+    if !own.is_empty() {
+        warnings.push("Programme oder Verknüpfungen, die den alten Laufwerksbuchstaben nutzen, funktionieren danach eventuell nicht mehr.".into());
+    }
+    let p = &mut disk.partitions[i];
+    p.mount_points.retain(|m| drive_letter_of(m).is_none());
+    p.mount_points.extend(choice.mount_points());
+    Ok((desc, warnings))
+}
+
+fn copy_partition(
+    disks: &mut [Disk],
+    disk: u32,
+    start: u64,
+    target_disk: u32,
+    target_start: u64,
+    drive_letter: Option<&str>,
+    used: &[char],
+) -> StepResult {
+    let src_disk = disks.iter().find(|d| d.number == Some(disk)).ok_or(format!("Datenträger {disk} nicht gefunden"))?;
+    let i = find_partition(src_disk, start)?;
+    let src = src_disk.partitions[i].clone();
+    if src.is_system {
+        return Err("Die laufende Windows-Partition kann im Betrieb nicht kopiert werden.".into());
+    }
+    if !matches!(src.filesystem.as_deref(), Some("NTFS" | "FAT32" | "exFAT")) {
+        return Err("Kopiert werden können Partitionen mit NTFS, FAT32 oder exFAT.".into());
+    }
+    if src.pending == Some(PendingChange::New) {
+        return Err("Eine neu geplante Partition kann erst nach dem Anwenden kopiert werden.".into());
+    }
+    let src_desc = describe(src_disk, &src);
+    let src_sector = src_disk.sector_size;
+
+    let target = disks
+        .iter_mut()
+        .find(|d| d.number == Some(target_disk))
+        .ok_or(format!("Datenträger {target_disk} nicht gefunden"))?;
+    if target.sector_size != src_sector {
+        return Err("Quelle und Ziel haben unterschiedliche Sektorgrößen; Kopieren ist so nicht möglich.".into());
+    }
+    let choice = parse_letter(drive_letter, used)?;
+    // Same checks as for a new partition of the same size.
+    let size = src.size_bytes;
+    create(target, target_start, size.div_ceil(MIB) * MIB, None, None, Some("none"), used)
+        .map_err(|e| e.replace("Start und Größe neuer Partitionen", "Die Zielposition"))?;
+    let new = target.partitions.iter_mut().find(|p| p.start_bytes == target_start).expect("just created");
+    new.size_bytes = size;
+    new.filesystem = src.filesystem.clone();
+    new.label = src.label.clone();
+    new.free_bytes = src.free_bytes;
+    new.mount_points = choice.mount_points();
+    if target.style == PartitionStyle::Gpt && src.role == PartitionRole::Recovery {
+        new.type_id = src.type_id.clone();
+        new.type_name = src.type_name.clone();
+    }
+    recompute_unallocated(target);
+
+    let mut warnings = vec![];
+    if !src.mount_points.is_empty() {
+        warnings.push(format!("{src_desc} ist während des Kopierens gesperrt. Bitte geöffnete Dateien schließen."));
+    }
+    let minutes = size / ESTIMATED_COPY_BYTES_PER_SEC / 60;
+    if minutes >= 1 {
+        warnings.push(format!("Dauer ungefähr {minutes} Minute(n)."));
+    }
+    Ok((
+        format!("{src_desc} nach Datenträger {target_disk} kopieren ({}, {})", fmt_size(size), choice.describe()),
+        warnings,
+    ))
+}
+
 /// Rough copy speed for duration estimates in warnings.
 const ESTIMATED_COPY_BYTES_PER_SEC: u64 = 150 * MIB;
 
@@ -775,13 +983,13 @@ mod tests {
     fn fat32_limits() {
         let ops = vec![
             Operation::Initialize { disk: 1, style: PartitionStyle::Gpt },
-            create(1, 16, 33 * 1024, Some("FAT32")),
+            create(1, 16, 2100 * 1024, Some("FAT32")),
         ];
         let mut big = data_disk();
-        big.size_bytes = 64 * GIB;
+        big.size_bytes = 4096 * GIB;
         let err = run(vec![big], ops).error.unwrap();
         assert_eq!(err.index, 1);
-        assert!(err.message.contains("32 GB"));
+        assert!(err.message.contains("2 TB"));
     }
 
     #[test]
@@ -962,6 +1170,91 @@ mod tests {
             let msg = out.error.map(|e| e.message).unwrap_or_default();
             assert!(msg.contains(expected), "{start}->{new_start}: {msg}");
         }
+    }
+
+    #[test]
+    fn fat32_above_32_gb_uses_own_formatter() {
+        let mut big = data_disk();
+        big.size_bytes = 64 * GIB;
+        let ops = vec![
+            Operation::Initialize { disk: 1, style: PartitionStyle::Gpt },
+            create(1, 16, 40 * 1024, Some("FAT32")),
+        ];
+        let out = run(vec![big], ops);
+        assert!(out.error.is_none(), "{:?}", out.error);
+    }
+
+    #[test]
+    fn label_and_letter_changes() {
+        let out = run(
+            vec![system_disk()],
+            vec![
+                Operation::SetLabel { disk: 0, start_bytes: 117 * MIB, label: "Windows".into() },
+                Operation::SetDriveLetter { disk: 0, start_bytes: (117 + 50 * 1024) * MIB, drive_letter: "R".into() },
+            ],
+        );
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(out.disks[0].partitions[2].label.as_deref(), Some("Windows"));
+        assert_eq!(out.disks[0].partitions[3].mount_points, vec!["R:\\".to_string()]);
+
+        let err = |op| run(vec![system_disk()], vec![op]).error.unwrap().message;
+        assert!(err(Operation::SetDriveLetter { disk: 0, start_bytes: 117 * MIB, drive_letter: "D".into() })
+            .contains("Systempartition"));
+        assert!(err(Operation::SetLabel { disk: 0, start_bytes: MIB, label: "VIEL ZU LANGER NAME".into() })
+            .contains("höchstens 11"));
+        assert!(err(Operation::SetLabel { disk: 0, start_bytes: 101 * MIB, label: "X".into() })
+            .contains("kein Dateisystem"));
+    }
+
+    #[test]
+    fn copy_to_other_disk() {
+        let mut src = system_disk();
+        src.is_system_disk = false;
+        src.partitions[2].is_system = false;
+        src.partitions[2].mount_points = vec!["D:\\".into()];
+        let mut target = data_disk();
+        target.style = PartitionStyle::Gpt;
+        target.size_bytes = 64 * GIB;
+        recompute_unallocated(&mut target);
+        let op = Operation::Copy {
+            disk: 0,
+            start_bytes: 117 * MIB,
+            target_disk: 1,
+            target_start_bytes: MIB,
+            drive_letter: Some("E".into()),
+        };
+        let out = run(vec![src, target], vec![op]);
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert_eq!(out.fingerprints.len(), 2, "source and target disk are both fingerprinted");
+        let copy = &out.disks[1].partitions[0];
+        assert_eq!(copy.size_bytes, 50 * GIB);
+        assert_eq!(copy.filesystem.as_deref(), Some("NTFS"));
+        assert_eq!(copy.mount_points, vec!["E:\\".to_string()]);
+        assert_eq!(copy.pending, Some(PendingChange::New));
+        assert!(out.steps[0].warnings.iter().any(|w| w.contains("gesperrt")));
+    }
+
+    #[test]
+    fn copy_rules() {
+        let op = Operation::Copy {
+            disk: 0,
+            start_bytes: 117 * MIB,
+            target_disk: 0,
+            target_start_bytes: 60 * GIB,
+            drive_letter: None,
+        };
+        assert!(run(vec![system_disk()], vec![op]).error.unwrap().message.contains("laufende Windows-Partition"));
+        let mut d = system_disk();
+        d.partitions[2].is_system = false;
+        d.is_system_disk = false;
+        let op = Operation::Copy {
+            disk: 0,
+            start_bytes: 117 * MIB,
+            target_disk: 0,
+            target_start_bytes: 59 * GIB,
+            drive_letter: None,
+        };
+        assert!(run(vec![d], vec![op]).error.unwrap().message.contains("nicht vollständig frei"));
     }
 
     #[test]

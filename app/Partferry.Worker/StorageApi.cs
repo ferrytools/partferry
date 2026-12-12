@@ -28,6 +28,9 @@ public sealed class StorageApi : IDisposable
         "format" => Format(FindPartition(op.Disk, Required(op.StartBytes)), op.Filesystem!, op.Label),
         "resize" => Resize(op.Disk, Required(op.StartBytes), Required(op.NewSizeBytes)),
         "move" => MovePartition(op),
+        "copy" => CopyPartition(op),
+        "setLabel" => SetLabel(op.Disk, Required(op.StartBytes), op.Label ?? ""),
+        "setDriveLetter" => SetDriveLetter(op.Disk, Required(op.StartBytes), op.DriveLetter ?? "none"),
         _ => throw new StorageException($"Unbekannte Operation „{op.Op}“"),
     };
 
@@ -86,8 +89,17 @@ public sealed class StorageApi : IDisposable
         return "Partition gelöscht";
     }
 
+    /// <summary>Windows refuses FAT32 above 32 GB; the engine formats those itself.</summary>
+    private const ulong WindowsFat32Limit = 32UL << 30;
+
     private string Format(CimInstance partition, string fs, string? label)
     {
+        if (fs.Equals("FAT32", StringComparison.OrdinalIgnoreCase) && Prop<ulong>(partition, "Size") > WindowsFat32Limit)
+        {
+            var outcome = Engine.FormatFat32(new FormatRequest(Prop<uint>(partition, "DiskNumber"), Prop<ulong>(partition, "Offset"), label));
+            UpdateCache();
+            return string.Join("; ", outcome.Notes);
+        }
         var volume = WaitForVolume(partition);
         var args = new List<(string, object, CimType)>
         {
@@ -150,6 +162,67 @@ public sealed class StorageApi : IDisposable
             throw new StorageException(ex.Message);
         }
         return "verschoben; " + AfterMove(outcome);
+    }
+
+    private string CopyPartition(Operation op)
+    {
+        var source = FindPartition(op.Disk, Required(op.StartBytes));
+        var size = Prop<ulong>(source, "Size");
+        var targetDiskNumber = op.TargetDisk ?? throw new StorageException("Zieldatenträger fehlt");
+        var targetStart = Required(op.TargetStartBytes);
+        var targetDisk = FindDisk(targetDiskNumber);
+
+        var args = new List<(string, object, CimType)>
+        {
+            ("Offset", targetStart, CimType.UInt64),
+            ("Size", size, CimType.UInt64),
+        };
+        if (Prop<ushort>(targetDisk, "PartitionStyle") == 1)
+            args.Add(("MbrType", source.CimInstanceProperties["MbrType"]?.Value is ushort mbr and not 0 ? mbr : (ushort)7, CimType.UInt16));
+        Invoke(targetDisk, "CreatePartition", [.. args]);
+        UpdateCache();
+
+        var outcome = Engine.Copy(new CopyRequest(op.Disk, Required(op.StartBytes), targetDiskNumber, targetStart));
+        UpdateCache();
+        var notes = new List<string>(outcome.Notes);
+        var letter = op.DriveLetter ?? "auto";
+        if (letter != "none")
+        {
+            var target = FindPartition(targetDiskNumber, targetStart);
+            if (letter == "auto")
+                Invoke(target, "AddAccessPath", ("AssignDriveLetter", true, CimType.Boolean));
+            else
+                Invoke(target, "AddAccessPath", ("AccessPath", $"{char.ToUpperInvariant(letter[0])}:\\", CimType.String));
+            notes.Add("Laufwerksbuchstabe zugewiesen");
+        }
+        return string.Join("; ", notes);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetVolumeLabelW(string rootPathName, string? volumeName);
+
+    private string SetLabel(uint disk, ulong offset, string label)
+    {
+        var volume = WaitForVolume(FindPartition(disk, offset));
+        var path = volume.CimInstanceProperties["Path"]?.Value as string
+                   ?? throw new StorageException("Volume-Pfad nicht gefunden");
+        if (!SetVolumeLabelW(path, label.Length == 0 ? null : label))
+            throw new StorageException($"Bezeichnung konnte nicht gesetzt werden (Fehler {System.Runtime.InteropServices.Marshal.GetLastWin32Error()})");
+        return label.Length == 0 ? "Bezeichnung entfernt" : $"Bezeichnung „{label}“ gesetzt";
+    }
+
+    private string SetDriveLetter(uint disk, ulong offset, string letter)
+    {
+        var partition = FindPartition(disk, offset);
+        var current = (partition.CimInstanceProperties["AccessPaths"]?.Value as string[] ?? []).Where(IsDriveLetter).ToList();
+        foreach (var old in current)
+            Invoke(FindPartition(disk, offset), "RemoveAccessPath", ("AccessPath", old, CimType.String));
+        if (letter == "none")
+            return "Laufwerksbuchstabe entfernt";
+        var path = $"{char.ToUpperInvariant(letter[0])}:\\";
+        Invoke(FindPartition(disk, offset), "AddAccessPath", ("AccessPath", path, CimType.String));
+        return $"Laufwerksbuchstabe {path.TrimEnd('\\')} gesetzt";
     }
 
     /// <summary>Restores drive letters and WinRE after a (possibly resumed) move.</summary>

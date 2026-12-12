@@ -40,7 +40,9 @@
             <AppBarButton x:Name="MoveButton" Label="Verschieben …" IsEnabled="False" Click="Move_Click">
                 <AppBarButton.Icon><FontIcon Glyph="&#xE7C2;" /></AppBarButton.Icon>
             </AppBarButton>
+            <AppBarButton x:Name="CopyButton" Icon="Copy" Label="Kopieren …" IsEnabled="False" Click="Copy_Click" />
             <AppBarButton x:Name="FormatButton" Icon="Edit" Label="Formatieren …" IsEnabled="False" Click="Format_Click" />
+            <AppBarButton x:Name="PropertiesButton" Icon="Rename" Label="Bezeichnung / Buchstabe …" IsEnabled="False" Click="Properties_Click" />
             <AppBarButton x:Name="DeleteButton" Icon="Delete" Label="Löschen" IsEnabled="False" Click="Delete_Click" />
             <AppBarSeparator />
             <AppBarButton x:Name="UndoButton" Icon="Undo" Label="Rückgängig" IsEnabled="False" Click="Undo_Click" />

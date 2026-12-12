@@ -26,6 +26,12 @@ public static partial class Engine
     private static partial IntPtr pf_resume(string journalPath);
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr pf_format_fat32(string input);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr pf_copy(string input);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial IntPtr pf_journal(string journalPath);
 
     [LibraryImport(Lib)]
@@ -77,4 +83,12 @@ public static partial class Engine
     /// <summary>Reads the move journal; null if no move is pending.</summary>
     public static MoveJournal? ReadJournal(string journalPath) =>
         EngineJson.UnwrapNullable<MoveJournal>(Take(pf_journal(journalPath)));
+
+    /// <summary>Formats a partition as FAT32 with the engine's own formatter (for volumes over 32 GB).</summary>
+    public static RawOutcome FormatFat32(FormatRequest request) =>
+        EngineJson.Unwrap<RawOutcome>(Take(pf_format_fat32(System.Text.Json.JsonSerializer.Serialize(request, EngineJson.Options))));
+
+    /// <summary>Copies a partition's content into an existing target partition.</summary>
+    public static RawOutcome Copy(CopyRequest request) =>
+        EngineJson.Unwrap<RawOutcome>(Take(pf_copy(System.Text.Json.JsonSerializer.Serialize(request, EngineJson.Options))));
 }

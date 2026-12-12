@@ -232,6 +232,10 @@ public sealed partial class MainWindow : Window
                                && partition.Role is not (PartitionRole.Extended or PartitionRole.MicrosoftReserved)
                                && !(disk!.IsSystemDisk && partition.Role == PartitionRole.EfiSystem);
 
+        CopyButton.IsEnabled = editable && partition is { IsSystem: false } && partition.Pending != PendingChange.New
+                               && partition.Filesystem is "NTFS" or "FAT32" or "exFAT";
+        PropertiesButton.IsEnabled = editable && partition?.Filesystem is "NTFS" or "FAT32" or "exFAT";
+
         UndoButton.IsEnabled = _queue.Count > 0;
         ApplyButton.IsEnabled = _queue.Count > 0 && _plan?.Error is null;
         ApplyButton.Label = _queue.Count > 0 ? $"Anwenden ({_queue.Count})" : "Anwenden";
@@ -447,6 +451,77 @@ public sealed partial class MainWindow : Window
         if (newStart == p.StartBytes)
             return;
         Enqueue(Operation.Move(number, p.StartBytes, newStart));
+    }
+
+    private async void Copy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } || _selected is not Partition p)
+            return;
+        // Every free region on any real disk that can hold the copy.
+        var targets = Displayed
+            .Where(d => d.Number is not null && d.Style != PartitionStyle.Raw)
+            .SelectMany(d => d.Unallocated.Where(r => !r.Logical && r.SizeBytes >= p.SizeBytes).Select(r => (Disk: d, Region: r)))
+            .ToList();
+        if (targets.Count == 0)
+        {
+            ShowMessage(InfoBarSeverity.Warning, "Kein Platz zum Kopieren",
+                $"Kein freier Bereich ist groß genug für {ByteSize.Format(p.SizeBytes)}.");
+            return;
+        }
+        var target = new ComboBox
+        {
+            Header = "Ziel",
+            ItemsSource = targets.Select(t => $"{t.Disk.Title}: frei {ByteSize.Format(t.Region.SizeBytes)} ab {ByteSize.Format(t.Region.StartBytes)}").ToList(),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var letters = DriveLetterChoices();
+        var letter = new ComboBox
+        {
+            Header = "Laufwerksbuchstabe der Kopie",
+            ItemsSource = letters,
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var content = Form(
+            Hint($"{Describe(p)} ({ByteSize.Format(p.SizeBytes)}, {p.Filesystem}) wird sektorweise kopiert. " +
+                 "Die Kopie beginnt am Anfang des gewählten freien Bereichs."),
+            target, letter);
+        if (!await ShowDialogAsync($"Kopieren: {Describe(p)}", content, "Einplanen"))
+            return;
+        var chosen = targets[target.SelectedIndex];
+        var letterValue = letter.SelectedIndex switch { 0 => "auto", 1 => "none", _ => letters[letter.SelectedIndex][..1] };
+        Enqueue(Operation.Copy(number, p.StartBytes, chosen.Disk.Number!.Value, chosen.Region.StartBytes, letterValue));
+    }
+
+    private async void Properties_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDisk is not { Number: { } number } || _selected is not Partition p)
+            return;
+        var label = new TextBox { Header = "Bezeichnung", Text = p.Label ?? "" };
+        var currentLetter = p.MountPoints.FirstOrDefault(m => m.Length == 3 && m[1] == ':');
+        var letters = DriveLetterChoices().Skip(1).ToList(); // "Keiner", D:, E:, …
+        if (currentLetter is not null)
+            letters.Insert(1, currentLetter.TrimEnd('\\'));
+        var letter = new ComboBox
+        {
+            Header = "Laufwerksbuchstabe",
+            ItemsSource = letters,
+            SelectedIndex = currentLetter is null ? 0 : 1,
+            IsEnabled = !p.IsSystem,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var content = Form(label, letter);
+        if (!await ShowDialogAsync($"Eigenschaften: {Describe(p)}", content, "Einplanen"))
+            return;
+
+        var newLabel = label.Text.Trim();
+        if (newLabel != (p.Label ?? ""))
+            Enqueue(Operation.SetLabel(number, p.StartBytes, newLabel));
+        var chosen = letters[Math.Max(0, letter.SelectedIndex)];
+        var oldValue = currentLetter?.TrimEnd('\\') ?? "Keiner";
+        if (!p.IsSystem && chosen != oldValue)
+            Enqueue(Operation.SetDriveLetter(number, p.StartBytes, chosen == "Keiner" ? "none" : chosen[..1]));
     }
 
     private void ShowResumeOffer(MoveJournal journal)

@@ -5,6 +5,7 @@
 //! Nothing in this crate writes to a disk yet: the planner only simulates
 //! operations; the elevated worker executes them via the Windows Storage API.
 
+pub mod fat32;
 pub mod ffi;
 pub mod fs;
 pub mod model;
@@ -18,6 +19,8 @@ pub mod types;
 pub mod windows;
 #[cfg(any(windows, pf_check))]
 pub mod windows_move;
+#[cfg(any(windows, pf_check))]
+pub mod windows_ops;
 
 pub use model::{Disk, Partition, PartitionRole, PartitionStyle, Region};
 
