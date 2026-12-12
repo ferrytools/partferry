@@ -13,6 +13,8 @@
     <!-- Unpackaged desktop app; Windows App SDK runtime is shipped alongside the exe. -->
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- The worker is shipped next to the app, not referenced as a library. -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Version>0.4.0</Version>
@@ -27,6 +29,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Partferry.Core\Partferry.Core.csproj" />
+    <!-- Built (and restored) with the app; its output is copied next to Partferry.exe below. -->
+    <ProjectReference Include="..\Partferry.Worker\Partferry.Worker.csproj"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true"
+                      SetPlatform="Platform=AnyCPU"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishDir" />
   </ItemGroup>
 
   <!-- Native engine, built with cargo build (release) in the engine folder. -->
@@ -35,12 +43,10 @@
     <EngineDll Condition="!Exists('$(EngineDll)')">$(MSBuildThisFileDirectory)..\..\engine\target\debug\partferry_engine.dll</EngineDll>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The elevated helper is shipped next to Partferry.exe. -->
   <Target Name="BuildAndCopyWorker" AfterTargets="Build">
-    <MSBuild Projects="$(MSBuildThisFileDirectory)..\Partferry.Worker\Partferry.Worker.csproj"
-             Targets="Build" Properties="Configuration=$(Configuration)" RemoveProperties="Platform;RuntimeIdentifier" />
     <ItemGroup>
       <_WorkerFiles Include="$(MSBuildThisFileDirectory)..\Partferry.Worker\bin\$(Configuration)\net10.0-windows10.0.19041.0\win-x64\**\*" />
     </ItemGroup>

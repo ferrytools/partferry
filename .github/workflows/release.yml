@@ -1,0 +1,146 @@
+name: Release
+
+# Tag push (v1.2.3) → build, sign (if configured), installer + portable ZIP, GitHub release.
+# Pull requests touching the packaging and manual runs only build and upload the artifacts.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - installer/**
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # create the GitHub release on tags
+      id-token: write   # OIDC login for Azure Artifact Signing
+    env:
+      # Signing runs only when the Azure secrets/variables are configured (see docs/RELEASE.md).
+      SIGNING_ENABLED: ${{ secrets.AZURE_CLIENT_ID != '' && vars.ARTIFACT_SIGNING_ENDPOINT != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $ref = '${{ github.ref_name }}'
+          if ('${{ github.ref_type }}' -eq 'tag' -and $ref -match '^v(\d+\.\d+\.\d+)$') {
+            $version = $Matches[1]
+          } else {
+            $base = (Select-String -Path engine/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            $version = "$base"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Engine
+        working-directory: engine
+        run: cargo build --release
+
+      - name: Publish app and worker (self-contained, x64)
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          dotnet publish app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained -p:Version=$v -o dist/app
+          dotnet publish app/Partferry.Worker/Partferry.Worker.csproj -c Release -r win-x64 --self-contained -p:Version=$v -o dist/app
+          Copy-Item engine/target/release/pfcli.exe dist/app/
+          foreach ($f in 'Partferry.exe', 'Partferry.Worker.exe', 'partferry_engine.dll', 'pfcli.exe') {
+            if (-not (Test-Path "dist/app/$f")) { throw "$f fehlt im Paket" }
+          }
+
+      - name: Azure login (OIDC)
+        if: env.SIGNING_ENABLED == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign program files
+        if: env.SIGNING_ENABLED == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\dist\app\Partferry.exe
+            ${{ github.workspace }}\dist\app\Partferry.dll
+            ${{ github.workspace }}\dist\app\Partferry.Worker.exe
+            ${{ github.workspace }}\dist\app\Partferry.Worker.dll
+            ${{ github.workspace }}\dist\app\Partferry.Core.dll
+            ${{ github.workspace }}\dist\app\partferry_engine.dll
+            ${{ github.workspace }}\dist\app\pfcli.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: Partferry
+          description-url: https://github.com/ferrytools/partferry
+
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress | Out-Null
+            $env:PATH += ';C:\Program Files (x86)\Inno Setup 6'
+          }
+          iscc /DAppVersion=${{ steps.version.outputs.version }} /DSourceDir=..\dist\app installer\partferry.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup fehlgeschlagen' }
+
+      - name: Sign installer
+        if: env.SIGNING_ENABLED == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\Partferry-${{ steps.version.outputs.version }}-Setup-x64.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Portable ZIP and checksums
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          Compress-Archive -Path dist/app/* -DestinationPath "dist/Partferry-$v-portable-x64.zip"
+          Get-ChildItem dist -File | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+          if ($env:SIGNING_ENABLED -ne 'true') { Write-Warning 'Nicht signiert: Azure-Artifact-Signing ist nicht konfiguriert (siehe docs/RELEASE.md).' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: partferry-${{ steps.version.outputs.version }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Partferry ${{ steps.version.outputs.version }}
+          draft: true
+          generate_release_notes: true
+          files: |
+            dist/Partferry-${{ steps.version.outputs.version }}-Setup-x64.exe
+            dist/Partferry-${{ steps.version.outputs.version }}-portable-x64.zip
+            dist/SHA256SUMS.txt
