@@ -19,17 +19,17 @@ use crate::model::{
 };
 use crate::types::{gpt_type_info, guid_to_string, is_mbr_extended, mbr_type_info};
 
-type Handle = *mut c_void;
+pub(crate) type Handle = *mut c_void;
 type Bool = i32;
 
-const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
-const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
-const OPEN_EXISTING: u32 = 3;
+pub(crate) const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+pub(crate) const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+pub(crate) const OPEN_EXISTING: u32 = 3;
 const SEM_FAILCRITICALERRORS: u32 = 0x0001;
 const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 const ERROR_MORE_DATA: i32 = 234;
 
-const IOCTL_DISK_GET_DRIVE_LAYOUT_EX: u32 = 0x0007_0050;
+pub(crate) const IOCTL_DISK_GET_DRIVE_LAYOUT_EX: u32 = 0x0007_0050;
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
@@ -39,7 +39,7 @@ const MAX_PHYSICAL_DRIVES: u32 = 64;
 
 #[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
-    fn CreateFileW(
+    pub(crate) fn CreateFileW(
         name: *const u16,
         access: u32,
         share: u32,
@@ -76,10 +76,15 @@ extern "system" {
     fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> Bool;
     fn GetSystemWindowsDirectoryW(buf: *mut u16, size: u32) -> u32;
     fn SetThreadErrorMode(new_mode: u32, old_mode: *mut u32) -> Bool;
+    pub(crate) fn ReadFile(file: Handle, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> Bool;
+    pub(crate) fn WriteFile(file: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void)
+        -> Bool;
+    pub(crate) fn SetFilePointerEx(file: Handle, distance: i64, new_pos: *mut i64, method: u32) -> Bool;
+    pub(crate) fn FlushFileBuffers(file: Handle) -> Bool;
 }
 
 /// Owned Win32 handle.
-struct OwnedHandle(Handle);
+pub(crate) struct OwnedHandle(pub(crate) Handle);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -90,10 +95,10 @@ impl Drop for OwnedHandle {
 
 /// Suppresses "There is no disk in the drive" popups for empty card readers
 /// while enumerating, and restores the previous mode afterwards.
-struct ErrorModeGuard(u32);
+pub(crate) struct ErrorModeGuard(u32);
 
 impl ErrorModeGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut old = 0;
         // SAFETY: plain Win32 call with a valid out pointer.
         unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old) };
@@ -108,7 +113,7 @@ impl Drop for ErrorModeGuard {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -118,7 +123,7 @@ fn from_wide(buf: &[u16]) -> String {
 }
 
 /// Open a device for IOCTLs only (access mask 0 – no admin rights required).
-fn open_device(path: &str) -> std::io::Result<OwnedHandle> {
+pub(crate) fn open_device(path: &str) -> std::io::Result<OwnedHandle> {
     let w = wide(path);
     // SAFETY: `w` is NUL-terminated and outlives the call.
     let h = unsafe {
@@ -132,8 +137,13 @@ fn open_device(path: &str) -> std::io::Result<OwnedHandle> {
 }
 
 /// Run an IOCTL and return the output bytes, growing the buffer as needed.
-fn ioctl(dev: &OwnedHandle, code: u32, input: &[u8], initial: usize) -> std::io::Result<Vec<u8>> {
-    let mut size = initial;
+pub(crate) fn ioctl(dev: &OwnedHandle, code: u32, input: &[u8], initial: usize) -> std::io::Result<Vec<u8>> {
+    ioctl_raw(dev.0, code, input, initial)
+}
+
+/// Like [`ioctl`] for any handle (e.g. one opened with write access).
+pub(crate) fn ioctl_raw(dev: Handle, code: u32, input: &[u8], initial: usize) -> std::io::Result<Vec<u8>> {
+    let mut size = initial.max(8);
     loop {
         // u64 backing storage keeps the buffer 8-byte aligned for the kernel.
         let mut buf = vec![0u64; size.div_ceil(8)];
@@ -141,7 +151,7 @@ fn ioctl(dev: &OwnedHandle, code: u32, input: &[u8], initial: usize) -> std::io:
         // SAFETY: buffers are valid for the given sizes during the call.
         let ok = unsafe {
             DeviceIoControl(
-                dev.0,
+                dev,
                 code,
                 if input.is_empty() { std::ptr::null() } else { input.as_ptr().cast() },
                 input.len() as u32,
@@ -164,44 +174,44 @@ fn ioctl(dev: &OwnedHandle, code: u32, input: &[u8], initial: usize) -> std::io:
     }
 }
 
-fn u32_at(b: &[u8], o: usize) -> u32 {
+pub(crate) fn u32_at(b: &[u8], o: usize) -> u32 {
     b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 
-fn u64_at(b: &[u8], o: usize) -> u64 {
+pub(crate) fn u64_at(b: &[u8], o: usize) -> u64 {
     b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 
-fn guid_at(b: &[u8], o: usize) -> [u8; 16] {
+pub(crate) fn guid_at(b: &[u8], o: usize) -> [u8; 16] {
     b[o..o + 16].try_into().unwrap()
 }
 
 // --- DRIVE_LAYOUT_INFORMATION_EX / PARTITION_INFORMATION_EX offsets (x64) ---
-const LAYOUT_STYLE: usize = 0;
-const LAYOUT_COUNT: usize = 4;
-const LAYOUT_MBR_SIGNATURE: usize = 8;
-const LAYOUT_GPT_DISK_ID: usize = 8;
+pub(crate) const LAYOUT_STYLE: usize = 0;
+pub(crate) const LAYOUT_COUNT: usize = 4;
+pub(crate) const LAYOUT_MBR_SIGNATURE: usize = 8;
+pub(crate) const LAYOUT_GPT_DISK_ID: usize = 8;
 const LAYOUT_GPT_USABLE_OFFSET: usize = 24;
 const LAYOUT_GPT_USABLE_LENGTH: usize = 32;
-const LAYOUT_ENTRIES: usize = 48;
-const PART_SIZE: usize = 144;
-const PART_START: usize = 8;
-const PART_LENGTH: usize = 16;
-const PART_NUMBER: usize = 24;
-const PART_MBR_TYPE: usize = 32;
+pub(crate) const LAYOUT_ENTRIES: usize = 48;
+pub(crate) const PART_SIZE: usize = 144;
+pub(crate) const PART_START: usize = 8;
+pub(crate) const PART_LENGTH: usize = 16;
+pub(crate) const PART_NUMBER: usize = 24;
+pub(crate) const PART_MBR_TYPE: usize = 32;
 const PART_MBR_BOOT: usize = 33;
-const PART_GPT_TYPE: usize = 32;
-const PART_GPT_ID: usize = 48;
+pub(crate) const PART_GPT_TYPE: usize = 32;
+pub(crate) const PART_GPT_ID: usize = 48;
 const PART_GPT_ATTRIBUTES: usize = 64;
 const PART_GPT_NAME: usize = 72;
 const PART_GPT_NAME_LEN: usize = 72;
 
-const STYLE_MBR: u32 = 0;
-const STYLE_GPT: u32 = 1;
+pub(crate) const STYLE_MBR: u32 = 0;
+pub(crate) const STYLE_GPT: u32 = 1;
 
 /// Decode `DRIVE_LAYOUT_INFORMATION_EX`. Returns style, disk id, partitions
 /// and the usable byte range (GPT) if known.
-fn decode_layout(b: &[u8], disk_size: u64) -> (PartitionStyle, Option<String>, Vec<Partition>, (u64, u64)) {
+pub(crate) fn decode_layout(b: &[u8], disk_size: u64) -> (PartitionStyle, Option<String>, Vec<Partition>, (u64, u64)) {
     let style = u32_at(b, LAYOUT_STYLE);
     let count = u32_at(b, LAYOUT_COUNT) as usize;
     let mut partitions = Vec::new();
@@ -342,16 +352,18 @@ fn query_device(dev: &OwnedHandle) -> (Option<String>, Option<String>, bool) {
 }
 
 /// Mounted volume info, keyed by (disk number, partition number).
-struct VolumeInfo {
-    disk: u32,
-    partition: u32,
-    filesystem: Option<String>,
-    label: Option<String>,
-    mount_points: Vec<String>,
-    free_bytes: Option<u64>,
+pub(crate) struct VolumeInfo {
+    /// `\\?\Volume{GUID}\`
+    pub(crate) path: String,
+    pub(crate) disk: u32,
+    pub(crate) partition: u32,
+    pub(crate) filesystem: Option<String>,
+    pub(crate) label: Option<String>,
+    pub(crate) mount_points: Vec<String>,
+    pub(crate) free_bytes: Option<u64>,
 }
 
-fn enumerate_volumes() -> Vec<VolumeInfo> {
+pub(crate) fn enumerate_volumes() -> Vec<VolumeInfo> {
     let mut out = Vec::new();
     let mut name = [0u16; 512];
     // SAFETY: buffer valid for its length.
@@ -421,6 +433,7 @@ fn volume_info(vol: &str) -> Option<VolumeInfo> {
 
     let label = from_wide(&label);
     Some(VolumeInfo {
+        path: vol.to_string(),
         disk: u32_at(&num, 4),
         partition: u32_at(&num, 8),
         filesystem: has_fs.then(|| normalize_windows_fs_name(&from_wide(&fs_name))),
@@ -430,7 +443,7 @@ fn volume_info(vol: &str) -> Option<VolumeInfo> {
     })
 }
 
-fn system_root() -> Option<String> {
+pub(crate) fn system_root() -> Option<String> {
     let mut buf = [0u16; 261];
     // SAFETY: buffer valid for its length.
     let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;

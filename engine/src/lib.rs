@@ -8,6 +8,7 @@
 pub mod ffi;
 pub mod fs;
 pub mod model;
+pub mod mover;
 pub mod plan;
 pub mod table;
 pub mod types;
@@ -15,6 +16,8 @@ pub mod types;
 // `pf_check` lets `cargo check` type-check the Windows backend on Linux CI/dev boxes.
 #[cfg(any(windows, pf_check))]
 pub mod windows;
+#[cfg(any(windows, pf_check))]
+pub mod windows_move;
 
 pub use model::{Disk, Partition, PartitionRole, PartitionStyle, Region};
 

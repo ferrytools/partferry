@@ -60,6 +60,12 @@ pub enum Operation {
         start_bytes: u64,
         new_size_bytes: u64,
     },
+    /// Move a partition (same size) to a new start offset.
+    Move {
+        disk: u32,
+        start_bytes: u64,
+        new_start_bytes: u64,
+    },
 }
 
 impl Operation {
@@ -69,7 +75,8 @@ impl Operation {
             | Operation::Create { disk, .. }
             | Operation::Delete { disk, .. }
             | Operation::Format { disk, .. }
-            | Operation::Resize { disk, .. } => *disk,
+            | Operation::Resize { disk, .. }
+            | Operation::Move { disk, .. } => *disk,
         }
     }
 }
@@ -174,6 +181,7 @@ fn apply(disks: &mut [Disk], op: &Operation) -> StepResult {
             format(disk, *start_bytes, filesystem, label.as_deref())
         }
         Operation::Resize { start_bytes, new_size_bytes, .. } => resize(disk, *start_bytes, *new_size_bytes),
+        Operation::Move { start_bytes, new_start_bytes, .. } => move_partition(disk, *start_bytes, *new_start_bytes),
     }?;
     recompute_unallocated(disk);
     Ok(result)
@@ -554,6 +562,85 @@ fn resize(disk: &mut Disk, start: u64, new_size: u64) -> StepResult {
     Ok((desc, warnings))
 }
 
+/// Rough copy speed for duration estimates in warnings.
+const ESTIMATED_COPY_BYTES_PER_SEC: u64 = 150 * MIB;
+
+fn move_partition(disk: &mut Disk, start: u64, new_start: u64) -> StepResult {
+    let i = find_partition(disk, start)?;
+    let p = &disk.partitions[i];
+    if p.is_system {
+        return Err(
+            "Die laufende Windows-Partition kann im Betrieb nicht verschoben werden (dafür kommt der Boot-Modus)."
+                .into(),
+        );
+    }
+    if disk.is_system_disk && matches!(p.role, PartitionRole::EfiSystem | PartitionRole::MicrosoftReserved) {
+        return Err(format!("{} wird zum Starten von Windows benötigt und wird nicht verschoben.", p.type_name));
+    }
+    if p.logical {
+        return Err("Logische Partitionen können noch nicht verschoben werden.".into());
+    }
+    if p.pending == Some(PendingChange::New) {
+        return Err("Neue Partitionen bitte gleich an der gewünschten Stelle anlegen.".into());
+    }
+    if new_start == start {
+        return Err("Die Position ist unverändert.".into());
+    }
+    if !new_start.is_multiple_of(MIB) {
+        return Err("Die neue Position muss auf 1 MB ausgerichtet sein.".into());
+    }
+    let ss = u64::from(disk.sector_size.max(512));
+    if !p.size_bytes.is_multiple_of(ss) {
+        return Err("Die Partitionsgröße ist kein Vielfaches der Sektorgröße.".into());
+    }
+    let (new_end, size) = (new_start + p.size_bytes, p.size_bytes);
+    let first_usable = if disk.style == PartitionStyle::Gpt { 34 * ss } else { ss };
+    if new_start < first_usable || new_end > usable_end(disk) {
+        return Err("Die neue Position liegt außerhalb des nutzbaren Bereichs.".into());
+    }
+    let overlaps = disk.partitions.iter().enumerate().any(|(j, o)| {
+        j != i
+            && !(o.logical || matches!(o.role, PartitionRole::Protective))
+            && new_start < o.start_bytes + o.size_bytes
+            && o.start_bytes < new_end
+    });
+    if overlaps {
+        return Err("Am Ziel liegt eine andere Partition. Verschieben geht nur in angrenzenden freien Platz.".into());
+    }
+
+    let mut warnings = vec![];
+    let name = describe(disk, p);
+    if !p.mount_points.is_empty() {
+        warnings.push(format!(
+            "{name} ist während des Verschiebens nicht verfügbar. Bitte vorher alle geöffneten Dateien schließen."
+        ));
+    }
+    let minutes = size / ESTIMATED_COPY_BYTES_PER_SEC / 60;
+    if minutes >= 1 {
+        warnings.push(format!("Dauer ungefähr {minutes} Minute(n), abhängig vom Datenträger."));
+    }
+    warnings.push(
+        "Bei einer Unterbrechung (z. B. Stromausfall) bleibt die Partition ausgeblendet und die Verschiebung \
+         kann mit Partferry fortgesetzt werden. Den Rechner währenddessen nicht ausschalten."
+            .into(),
+    );
+    if p.role == PartitionRole::Recovery && disk.is_system_disk {
+        warnings.push(
+            "Die Windows-Wiederherstellung (WinRE) wird dafür kurz deaktiviert und danach wieder aktiviert.".into(),
+        );
+    }
+    let direction = if new_start < start { "nach vorne" } else { "nach hinten" };
+    let desc = format!("{name} um {} {direction} verschieben", fmt_size(start.abs_diff(new_start)));
+
+    let p = &mut disk.partitions[i];
+    p.start_bytes = new_start;
+    if p.pending.is_none() {
+        p.pending = Some(PendingChange::Moved);
+    }
+    disk.partitions.sort_by_key(|p| p.start_bytes);
+    Ok((desc, warnings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,6 +921,47 @@ mod tests {
         c.partitions[2].free_bytes = Some(1);
         c.partitions[2].label = Some("X".into());
         assert_eq!(fingerprint(&a), fingerprint(&c));
+    }
+
+    /// The classic case: move the recovery partition to the end, then extend C:.
+    #[test]
+    fn move_recovery_then_extend_system_partition() {
+        let recovery_start = (117 + 50 * 1024) * MIB;
+        let free_end = system_disk().unallocated.last().unwrap().end();
+        let new_start = (free_end - 700 * MIB) / MIB * MIB;
+        let out = run(
+            vec![system_disk()],
+            vec![
+                Operation::Move { disk: 0, start_bytes: recovery_start, new_start_bytes: new_start },
+                Operation::Resize { disk: 0, start_bytes: 117 * MIB, new_size_bytes: new_start - 117 * MIB },
+            ],
+        );
+        assert!(out.error.is_none(), "{:?}", out.error);
+        assert!(out.steps[0].warnings.iter().any(|w| w.contains("WinRE")));
+        let d = &out.disks[0];
+        assert_eq!(d.partitions[3].pending, Some(PendingChange::Moved));
+        assert_eq!(d.partitions[2].size_bytes + d.partitions[2].start_bytes, d.partitions[3].start_bytes);
+    }
+
+    #[test]
+    fn move_rules() {
+        let recovery = (117 + 50 * 1024) * MIB;
+        let cases = [
+            (117 * MIB, 200 * MIB, "laufende Windows-Partition"),
+            (MIB, 300 * MIB, "benötigt"),
+            (recovery, recovery + 12345, "ausgerichtet"),
+            (recovery, 200 * MIB, "andere Partition"),
+            (recovery, 64 * GIB, "außerhalb"),
+            (recovery, recovery, "unverändert"),
+        ];
+        for (start, new_start, expected) in cases {
+            let out = run(
+                vec![system_disk()],
+                vec![Operation::Move { disk: 0, start_bytes: start, new_start_bytes: new_start }],
+            );
+            let msg = out.error.map(|e| e.message).unwrap_or_default();
+            assert!(msg.contains(expected), "{start}->{new_start}: {msg}");
+        }
     }
 
     #[test]

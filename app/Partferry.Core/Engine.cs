@@ -19,6 +19,15 @@ public static partial class Engine
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial IntPtr pf_plan(string input);
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr pf_move(string input);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr pf_resume(string journalPath);
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr pf_journal(string journalPath);
+
     [LibraryImport(Lib)]
     private static partial void pf_free_string(IntPtr s);
 
@@ -52,4 +61,20 @@ public static partial class Engine
         var input = System.Text.Json.JsonSerializer.Serialize(new PlanInput(disks, operations), EngineJson.Options);
         return EngineJson.Unwrap<PlanResult>(Take(pf_plan(input)));
     }
+
+    /// <summary>Where the elevated worker keeps the move journal (readable without admin rights).</summary>
+    public static string JournalPath { get; } = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Partferry", "move-journal.json");
+
+    /// <summary>Moves a partition. Needs administrator rights; blocks until done.</summary>
+    public static MoveOutcome Move(MoveRequest request) =>
+        EngineJson.Unwrap<MoveOutcome>(Take(pf_move(System.Text.Json.JsonSerializer.Serialize(request, EngineJson.Options))));
+
+    /// <summary>Continues an interrupted move; null if there was nothing to resume.</summary>
+    public static MoveOutcome? Resume(string journalPath) =>
+        EngineJson.UnwrapNullable<MoveOutcome>(Take(pf_resume(journalPath)));
+
+    /// <summary>Reads the move journal; null if no move is pending.</summary>
+    public static MoveJournal? ReadJournal(string journalPath) =>
+        EngineJson.UnwrapNullable<MoveJournal>(Take(pf_journal(journalPath)));
 }

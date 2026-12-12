@@ -73,6 +73,72 @@ pub unsafe extern "C" fn pf_plan(input: *const c_char) -> *mut c_char {
     })
 }
 
+fn c_string_arg(p: *const c_char) -> Option<String> {
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: callers guarantee a valid NUL-terminated string.
+        unsafe { CStr::from_ptr(p) }.to_str().ok().map(str::to_owned)
+    }
+}
+
+/// Move a partition (needs administrator rights).
+/// Input: `{"disk":2,"startBytes":..,"newStartBytes":..,"journalPath":"..","reenableWinre":false}`.
+///
+/// # Safety
+/// `input` must be a valid NUL-terminated UTF-8 string or null.
+#[no_mangle]
+pub unsafe extern "C" fn pf_move(input: *const c_char) -> *mut c_char {
+    let input = c_string_arg(input);
+    envelope(move || {
+        let input = input.ok_or("input is null or not valid UTF-8")?;
+        #[cfg(windows)]
+        {
+            let req = serde_json::from_str(&input).map_err(|e| format!("invalid move request: {e}"))?;
+            crate::windows_move::move_partition(req)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = input;
+            Err::<(), _>("moving partitions is only implemented on Windows".to_string())
+        }
+    })
+}
+
+/// Continue an interrupted move. `data` is null if there was nothing to resume.
+///
+/// # Safety
+/// `journal_path` must be a valid NUL-terminated UTF-8 string or null.
+#[no_mangle]
+pub unsafe extern "C" fn pf_resume(journal_path: *const c_char) -> *mut c_char {
+    let path = c_string_arg(journal_path);
+    envelope(move || {
+        let path = path.ok_or("path is null or not valid UTF-8")?;
+        #[cfg(windows)]
+        {
+            crate::windows_move::resume(&path)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err::<(), _>("moving partitions is only implemented on Windows".to_string())
+        }
+    })
+}
+
+/// Read the move journal (no admin rights needed). `data` is null if none exists.
+///
+/// # Safety
+/// `journal_path` must be a valid NUL-terminated UTF-8 string or null.
+#[no_mangle]
+pub unsafe extern "C" fn pf_journal(journal_path: *const c_char) -> *mut c_char {
+    let path = c_string_arg(journal_path);
+    envelope(move || {
+        let path = path.ok_or("path is null or not valid UTF-8")?;
+        crate::mover::Journal::load(std::path::Path::new(&path)).map_err(|e| e.to_string())
+    })
+}
+
 /// Release a string returned by any `pf_*` function. Null is ignored.
 ///
 /// # Safety

@@ -60,6 +60,7 @@ const GPT_TYPES: &[(&str, &str, PartitionRole)] = &[
     ("21686148-6449-6E6F-744E-656564454649", "BIOS Boot", PartitionRole::Other),
     ("48465300-0000-11AA-AA11-00306543ECAC", "Apple HFS+", PartitionRole::Other),
     ("7C3457EF-0000-11AA-AA11-00306543ECAC", "Apple APFS", PartitionRole::Other),
+    (crate::mover::MOVE_IN_PROGRESS_GPT_TYPE, "Partferry: Verschiebung läuft", PartitionRole::Other),
 ];
 
 pub fn gpt_type_info(type_guid: &str) -> (String, PartitionRole) {
@@ -85,6 +86,7 @@ pub fn mbr_type_info(t: u8) -> (String, PartitionRole) {
         0x8E => ("Linux LVM", PartitionRole::Linux),
         0xEE => ("GPT Protective", PartitionRole::Protective),
         0xEF => ("EFI System", PartitionRole::EfiSystem),
+        crate::mover::MOVE_IN_PROGRESS_MBR_TYPE => ("Partferry: Verschiebung läuft", PartitionRole::Other),
         _ => ("Unknown", PartitionRole::Other),
     };
     (name.to_string(), role)

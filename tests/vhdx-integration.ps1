@@ -59,6 +59,25 @@ function Invoke-Plan([object[]] $ops, [switch] $ExpectFailure, [string] $ReusePl
     return $planFile
 }
 
+function Get-DataPartitions {
+    @((Get-TestDisk).partitions | Where-Object { $_.role -eq 'data' } | Sort-Object { [uint64]$_.startBytes })
+}
+
+function Get-Letter($partition) {
+    $mp = @($partition.mountPoints | Where-Object { $_ -match '^[A-Z]:\\$' })
+    if ($mp.Count -eq 0) { return $null }
+    return $mp[0]
+}
+
+function Get-Hashes([string] $root) {
+    Get-ChildItem $root -File | Sort-Object Name | ForEach-Object { "$($_.Name)=$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+}
+
+function Assert-VolumeHealthy([string] $letter) {
+    $state = Repair-Volume -DriveLetter $letter[0] -Scan
+    Assert ($state -eq 'NoErrorsFound') "chkdsk-Scan auf $letter ohne Fehler ($state)"
+}
+
 function Assert($condition, [string] $message) {
     if (-not $condition) { throw "Assertion failed: $message" }
     Write-Host "  ok: $message" -ForegroundColor Green
@@ -117,6 +136,76 @@ try {
         Set-Content $opsFile -Encoding utf8
     & $Pfcli plan $opsFile | Out-Null
     Assert ($LASTEXITCODE -eq 1) 'Vergrößern über das Ende hinaus abgelehnt'
+
+    Write-Host '== 6. Testdaten für das Verschieben vorbereiten'
+    $data = Get-DataPartitions
+    $ops = @($data | ForEach-Object { @{ op = 'delete'; disk = $diskNumber; startBytes = [uint64]$_.startBytes } })
+    $ops += @{ op = 'create'; disk = $diskNumber; startBytes = $start; sizeBytes = 100 * $MiB; filesystem = 'NTFS'; driveLetter = 'none' }
+    $ops += @{ op = 'create'; disk = $diskNumber; startBytes = $start + 100 * $MiB; sizeBytes = 400 * $MiB; filesystem = 'NTFS'; label = 'VERSCHIEBEN'; driveLetter = 'auto' }
+    Invoke-Plan $ops | Out-Null
+    $b = (Get-DataPartitions)[1]
+    $letter = Get-Letter $b
+    Assert ($null -ne $letter) "Partition B hat Laufwerksbuchstaben $letter"
+    $buffer = New-Object byte[] (40MB)
+    foreach ($i in 1..4) {
+        [System.Security.Cryptography.RandomNumberGenerator]::Fill($buffer)
+        [IO.File]::WriteAllBytes((Join-Path $letter "daten$i.bin"), $buffer)
+    }
+    Set-Content -Path (Join-Path $letter 'notiz.txt') -Value 'Erfundene Testdatei für Partferry'
+    $hashes = Get-Hashes $letter
+    Assert ($hashes.Count -eq 5) 'Testdateien geschrieben'
+
+    Write-Host '== 7. Nach vorne verschieben (überlappend)'
+    $a = (Get-DataPartitions)[0]
+    Invoke-Plan @(
+        @{ op = 'delete'; disk = $diskNumber; startBytes = [uint64]$a.startBytes },
+        @{ op = 'move'; disk = $diskNumber; startBytes = [uint64]$b.startBytes; newStartBytes = $start }
+    ) | Out-Null
+    $b = (Get-DataPartitions)[0]
+    Assert ([uint64]$b.startBytes -eq $start) 'Partition B beginnt jetzt am Anfang'
+    Assert ((Get-Letter $b) -eq $letter) "Laufwerksbuchstabe $letter beibehalten"
+    Assert (((Get-Hashes $letter) -join ';') -eq ($hashes -join ';')) 'Prüfsummen unverändert'
+    Assert-VolumeHealthy $letter
+
+    Write-Host '== 8. Nach hinten verschieben mit simuliertem Absturz und Fortsetzen'
+    # 300 MB shift < 400 MB size: source and destination overlap during the crash.
+    $target = $start + 300 * $MiB
+    $env:PARTFERRY_TEST_MODE = '1'
+    $env:PARTFERRY_TEST_CRASH_AFTER = "$(150 * $MiB)"
+    try {
+        $opsFile = Join-Path $work 'ops.json'
+        ConvertTo-Json -InputObject @(@{ op = 'move'; disk = $diskNumber; startBytes = $start; newStartBytes = $target }) |
+            Set-Content $opsFile -Encoding utf8
+        $planOut = & $Pfcli plan $opsFile | ConvertFrom-Json
+        $planFile = Join-Path $work 'crash-plan.json'
+        @{ operations = @(@{ op = 'move'; disk = $diskNumber; startBytes = $start; newStartBytes = $target }); fingerprints = $planOut.fingerprints } |
+            ConvertTo-Json -Depth 5 | Set-Content $planFile -Encoding utf8
+        & $Worker --plan $planFile --result (Join-Path $work 'crash-result.json') | Out-Host
+        Assert ($LASTEXITCODE -eq 99) "Worker simuliert Absturz (Code $LASTEXITCODE)"
+    }
+    finally {
+        Remove-Item Env:PARTFERRY_TEST_MODE, Env:PARTFERRY_TEST_CRASH_AFTER -ErrorAction SilentlyContinue
+    }
+    $journalPath = Join-Path $env:ProgramData 'Partferry\move-journal.json'
+    Assert (Test-Path $journalPath) 'Journal nach Absturz vorhanden'
+    $hidden = @((Get-TestDisk).partitions | Where-Object { $_.typeName -like 'Partferry*' })
+    Assert ($hidden.Count -eq 1 -and $hidden[0].mountPoints.Count -eq 0) 'Partition während der Unterbrechung ausgeblendet'
+
+    $plain = Invoke-Plan @(@{ op = 'delete'; disk = $diskNumber; startBytes = $start }) -ExpectFailure -ReusePlan $planFile
+    Assert ($plain.error -match 'unterbrochene') 'Neue Pläne werden bis zum Fortsetzen abgelehnt'
+
+    & $Worker --resume --result (Join-Path $work 'resume.json') | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'Fortsetzen erfolgreich'
+    Assert (-not (Test-Path $journalPath)) 'Journal entfernt'
+    $b = (Get-DataPartitions)[0]
+    Assert ([uint64]$b.startBytes -eq $target) 'Partition B an der Zielposition'
+    Assert ((Get-Letter $b) -eq $letter) "Laufwerksbuchstabe $letter beibehalten"
+    Assert (((Get-Hashes $letter) -join ';') -eq ($hashes -join ';')) 'Prüfsummen nach Absturz und Fortsetzen unverändert'
+    Assert-VolumeHealthy $letter
+
+    Write-Host '== 9. Fortsetzen ohne Journal'
+    & $Worker --resume --result (Join-Path $work 'resume2.json') | Out-Host
+    Assert ($LASTEXITCODE -eq 0) 'Fortsetzen ohne Journal ist harmlos'
 
     Write-Host 'Alle Integrationstests bestanden.' -ForegroundColor Green
 }
