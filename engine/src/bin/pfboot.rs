@@ -33,6 +33,44 @@ mod boot {
     use partferry_engine::plan::Operation;
     use partferry_engine::{Disk, PartitionRole};
 
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    /// Everything printed is also kept for `pfboot.log` next to the plan, so a
+    /// failed run can be diagnosed from Windows afterwards.
+    static LOG: Mutex<(Vec<String>, Option<PathBuf>)> = Mutex::new((Vec::new(), None));
+
+    macro_rules! say {
+        () => { say!("") };
+        ($($arg:tt)*) => {{
+            let line = format!($($arg)*);
+            std::println!("{line}");
+            log_line(line);
+        }};
+    }
+
+    fn log_line(line: String) {
+        let Ok(mut log) = LOG.lock() else { return };
+        log.0.push(line.clone());
+        if let Some(path) = log.1.clone() {
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
+    /// Start writing the log file (including everything printed so far).
+    fn log_to(dir: &Path) {
+        let Ok(mut log) = LOG.lock() else { return };
+        let path = dir.join("pfboot.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            for line in &log.0 {
+                let _ = writeln!(f, "{line}");
+            }
+            log.1 = Some(path);
+        }
+    }
+
     struct Context {
         plan: BootPlan,
         plan_path: PathBuf,
@@ -41,38 +79,52 @@ mod boot {
     }
 
     fn banner() {
-        println!("==============================================================");
-        println!(" Partferry Boot-Modus (experimentell)");
-        println!(" Bitte den Rechner NICHT ausschalten, bis Windows neu startet.");
-        println!("==============================================================");
-        println!();
+        say!("==============================================================");
+        say!(" Partferry Boot-Modus (experimentell) {}", partferry_engine::VERSION);
+        say!(" Bitte den Rechner NICHT ausschalten, bis Windows neu startet.");
+        say!("==============================================================");
+        say!();
     }
 
     pub fn run() -> i32 {
+        std::panic::set_hook(Box::new(|info| {
+            say!("INTERNER FEHLER: {info}");
+            std::thread::sleep(Duration::from_secs(60));
+        }));
         banner();
         let args: Vec<String> = std::env::args().collect();
         let ctx = match context(&args) {
             Ok(c) => c,
             Err(e) => {
                 // No plan found: nothing was changed, just go back to Windows.
-                println!("Kein Boot-Plan gefunden: {e}");
+                say!("Kein Boot-Plan gefunden: {e}");
+                say!("Gefundene Volumes:");
+                for v in partferry_engine::windows::volume_paths() {
+                    say!("  {v}");
+                }
+                say!("Es wurde nichts verändert. Windows startet gleich wieder normal.");
                 restore_bcd(None);
-                reboot(false, 15);
+                reboot(false, 60);
                 return 1;
             }
         };
 
+        if let Some(dir) = ctx.plan_path.parent() {
+            log_to(dir);
+        }
+        say!("Boot-Plan: {}", ctx.plan_path.display());
+        say!("Journal: {}", ctx.journal.display());
         let mut result = BootResult { remaining: ctx.plan.remaining.clone(), ..Default::default() };
         let outcome = execute(&ctx, &mut result);
         let journal_left = Journal::load(&ctx.journal).ok().flatten().is_some();
         match &outcome {
             Ok(()) => {
                 result.ok = true;
-                println!("\nAlle Schritte erfolgreich.");
+                say!("\nAlle Schritte erfolgreich.");
             }
             Err(e) => {
                 result.error = Some(e.clone());
-                println!("\nFEHLER: {e}");
+                say!("\nFEHLER: {e}");
             }
         }
         write_result(&ctx, &result);
@@ -86,7 +138,7 @@ mod boot {
         } else {
             // A move is half done: Windows cannot start from a hidden partition.
             // Keep booting into pfboot so the move is resumed.
-            println!("Die Verschiebung ist unterbrochen und wird beim nächsten Start fortgesetzt.");
+            say!("Die Verschiebung ist unterbrochen und wird beim nächsten Start fortgesetzt.");
         }
         reboot(ctx.test_mode, if outcome.is_ok() { 10 } else { 60 });
         i32::from(outcome.is_err())
@@ -157,7 +209,7 @@ mod boot {
         let journal = ctx.journal.to_string_lossy().to_string();
 
         if Journal::load(&ctx.journal).map_err(|e| e.to_string())?.is_some() {
-            println!("Unterbrochene Verschiebung gefunden, wird fortgesetzt …");
+            say!("Unterbrochene Verschiebung gefunden, wird fortgesetzt …");
             let outcome = partferry_engine::windows_move::resume(&journal)?;
             let msg = outcome.map(|o| o.notes.join("; ")).unwrap_or_default();
             result.steps.push(BootStepResult {
@@ -176,7 +228,7 @@ mod boot {
             let current = disks.iter().find(|d| d.number == Some(number)).unwrap();
             let description =
                 format!("Partition bei {} MB nach {} MB verschieben", start_bytes >> 20, new_start_bytes >> 20);
-            println!("{description} …");
+            say!("{description} …");
 
             let at_old = current.partitions.iter().any(|p| p.start_bytes == *start_bytes);
             let at_new = current.partitions.iter().any(|p| p.start_bytes == *new_start_bytes);
@@ -196,7 +248,7 @@ mod boot {
             .map_err(|e| e.to_string())?;
             match partferry_engine::windows_move::move_partition(req) {
                 Ok(o) => {
-                    println!("  fertig: {}", o.notes.join("; "));
+                    say!("  fertig: {}", o.notes.join("; "));
                     result.steps.push(BootStepResult { description, ok: true, message: o.notes.join("; ") });
                 }
                 Err(e) => {
@@ -223,16 +275,16 @@ mod boot {
                 .join(RESULT_FILE)
         };
         match std::fs::write(&target, serde_json::to_string_pretty(result).unwrap()) {
-            Ok(()) => println!("Ergebnis gespeichert: {}", target.display()),
-            Err(e) => println!("Ergebnis konnte nicht gespeichert werden ({e})"),
+            Ok(()) => say!("Ergebnis gespeichert: {}", target.display()),
+            Err(e) => say!("Ergebnis konnte nicht gespeichert werden ({e})"),
         }
     }
 
     fn bcdedit(args: &[&str]) {
         match Command::new("bcdedit").args(args).output() {
             Ok(o) if o.status.success() => {}
-            Ok(o) => println!("bcdedit {}: {}", args.join(" "), String::from_utf8_lossy(&o.stdout).trim()),
-            Err(e) => println!("bcdedit nicht ausführbar: {e}"),
+            Ok(o) => say!("bcdedit {}: {}", args.join(" "), String::from_utf8_lossy(&o.stdout).trim()),
+            Err(e) => say!("bcdedit nicht ausführbar: {e}"),
         }
     }
 
@@ -248,7 +300,7 @@ mod boot {
         if test_mode {
             return;
         }
-        println!("Neustart in {seconds} Sekunden …");
+        say!("Neustart in {seconds} Sekunden …");
         std::thread::sleep(Duration::from_secs(seconds));
         let _ = Command::new("wpeutil").arg("reboot").status();
     }

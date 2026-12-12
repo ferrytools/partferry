@@ -50,6 +50,17 @@ jobs:
       - name: Engine release build
         working-directory: engine
         run: cargo build --release
+      - name: pfboot must run without the Visual C++ runtime (WinRE has none)
+        shell: pwsh
+        run: |
+          foreach ($exe in 'engine/target/release/pfboot.exe', 'engine/target/release/pfcli.exe', 'engine/target/release/partferry_engine.dll') {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+            foreach ($dll in 'VCRUNTIME140', 'MSVCP140') {
+              if ($text.IndexOf($dll, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$exe hängt von $dll.dll ab" }
+            }
+            Write-Host "$exe: ohne VC-Laufzeit gelinkt"
+          }
+
       - name: Smoke test – list the runner's real disks (read-only)
         working-directory: engine
         run: |
