@@ -24,7 +24,8 @@ jobs:
       id-token: write   # OIDC login for Azure Artifact Signing
     env:
       # Signing runs only when the Azure secrets/variables are configured (see docs/RELEASE.md).
-      SIGNING_ENABLED: ${{ secrets.AZURE_CLIENT_ID != '' && vars.ARTIFACT_SIGNING_ENDPOINT != '' }}
+      # The Azure federated credentials cover tags and pull requests; manual runs build unsigned test packages.
+      SIGNING_ENABLED: ${{ secrets.AZURE_CLIENT_ID != '' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && (github.ref_type == 'tag' || github.event_name == 'pull_request') }}
     steps:
       - uses: actions/checkout@v4
 
