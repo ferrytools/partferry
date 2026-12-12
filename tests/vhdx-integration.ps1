@@ -9,7 +9,8 @@
 #>
 param(
     [Parameter(Mandatory)] [string] $Worker,
-    [Parameter(Mandatory)] [string] $Pfcli
+    [Parameter(Mandatory)] [string] $Pfcli,
+    [string] $Pfboot
 )
 $ErrorActionPreference = 'Stop'
 $Worker = (Resolve-Path $Worker).Path
@@ -231,6 +232,39 @@ try {
     Assert ($null -ne $copyLetter -and $copyLetter -ne $letter) "Kopie als $copyLetter eingebunden"
     Assert (((Get-Hashes $copyLetter) -join ';') -eq ($hashes -join ';')) 'Prüfsummen der Kopie identisch'
     Assert-VolumeHealthy $copyLetter
+
+    if ($Pfboot) {
+        Write-Host '== 11b. Boot-Modus-Programm pfboot (Testmodus, ohne BCD und Neustart)'
+        $Pfboot = (Resolve-Path $Pfboot).Path
+        $b = (Get-DataPartitions)[0]
+        $d = Get-TestDisk
+        $bootDir = Join-Path $work 'boot'
+        New-Item -ItemType Directory -Path $bootDir | Out-Null
+        @{
+            version = 1
+            operations = @(@{ op = 'move'; disk = $diskNumber; startBytes = [uint64]$b.startBytes; newStartBytes = $start })
+            disks = @(@{ number = $diskNumber; diskId = $d.diskId })
+            windowsLoader = '{00000000-0000-0000-0000-000000000001}'
+            bootEntry = '{00000000-0000-0000-0000-000000000002}'
+            ramdiskOptions = '{00000000-0000-0000-0000-000000000003}'
+            remaining = @()
+        } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $bootDir 'plan.json') -Encoding utf8
+        & $Pfboot --test (Join-Path $bootDir 'plan.json') --journal (Join-Path $work 'pfboot-journal.json') | Out-Host
+        Assert ($LASTEXITCODE -eq 0) 'pfboot beendet ohne Fehler'
+        $bootResult = Get-Content (Join-Path $bootDir 'result.json') -Raw | ConvertFrom-Json
+        Assert ($bootResult.ok) 'pfboot meldet Erfolg'
+        $b = (Get-DataPartitions)[0]
+        Assert ([uint64]$b.startBytes -eq $start) 'pfboot hat die Partition verschoben'
+        Start-Sleep -Seconds 3
+        $bootLetter = Get-Letter $b
+        if (-not $bootLetter) {
+            Get-Partition -DiskNumber $diskNumber | Where-Object { $_.Offset -eq $start } | Add-PartitionAccessPath -AccessPath $letter
+            $bootLetter = $letter
+        }
+        Assert (((Get-Hashes $bootLetter) -join ';') -eq ($hashes -join ';')) 'Prüfsummen nach pfboot unverändert'
+        Assert-VolumeHealthy $bootLetter
+        $letter = $bootLetter
+    }
 
     Write-Host '== 12. FAT32 über 32 GB (eigener Formatierer)'
     $vhd2 = Join-Path $work 'gross.vhdx'

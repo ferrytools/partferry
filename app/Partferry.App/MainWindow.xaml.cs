@@ -27,6 +27,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Queued operations and the engine's preview of their result.</summary>
     private readonly List<Operation> _queue = [];
     private PlanResult? _plan;
+    /// <summary>Experimental boot mode was enabled for the current queue.</summary>
+    private bool _allowBootMode;
 
     /// <summary>Currently selected partition or free region (reference identity) and its disk.</summary>
     private object? _selected;
@@ -69,6 +71,10 @@ public sealed partial class MainWindow : Window
             Replan();
             if (Engine.ReadJournal(Engine.JournalPath) is { } journal)
                 ShowResumeOffer(journal);
+            else if (File.Exists(BootFiles.ResultPath))
+                ShowBootResult();
+            else if (File.Exists(BootFiles.PlanPath))
+                ShowBootPending();
             else if (!IsElevated())
                 ShowMessage(InfoBarSeverity.Informational, "Ohne Administratorrechte",
                     "Die Anzeige funktioniert vollständig. Dateisysteme von Partitionen ohne Laufwerk " +
@@ -139,7 +145,7 @@ public sealed partial class MainWindow : Window
             _plan = null;
             return null;
         }
-        _plan = Engine.Plan(_liveDisks, _queue);
+        _plan = Engine.Plan(_liveDisks, _queue, _allowBootMode);
         return _plan.Error;
     }
 
@@ -183,6 +189,7 @@ public sealed partial class MainWindow : Window
     private void ClearQueue_Click(object sender, RoutedEventArgs e)
     {
         _queue.Clear();
+        _allowBootMode = false;
         Replan();
         RefreshSelection();
         Render();
@@ -228,7 +235,8 @@ public sealed partial class MainWindow : Window
         FormatButton.IsEnabled = editable && partition is not null && !partition.IsSystem
                                  && partition.Role != PartitionRole.MicrosoftReserved;
         ResizeButton.IsEnabled = editable && partition?.Filesystem == "NTFS";
-        MoveButton.IsEnabled = editable && partition is { IsSystem: false, Logical: false } && partition.Pending != PendingChange.New
+        MoveButton.IsEnabled = editable && partition is { Logical: false } && partition.Pending != PendingChange.New
+                               && (!partition.IsSystem || disk!.Style == PartitionStyle.Gpt)
                                && partition.Role is not (PartitionRole.Extended or PartitionRole.MicrosoftReserved)
                                && !(disk!.IsSystemDisk && partition.Role == PartitionRole.EfiSystem);
 
@@ -439,13 +447,33 @@ public sealed partial class MainWindow : Window
         };
         Sync(currentBeforeMiB);
 
+        var bootMode = new CheckBox
+        {
+            Content = "Experimentellen Boot-Modus verwenden (Neustart, nur nach Test in einer VM)",
+            Visibility = p.IsSystem ? Visibility.Visible : Visibility.Collapsed,
+        };
         var content = Form(
             Hint($"{Describe(p)} ({ByteSize.Format(p.SizeBytes)}) wird innerhalb des angrenzenden freien Platzes verschoben."),
+            p.IsSystem
+                ? Warning("Das ist die laufende Windows-Partition. Sie kann nur nach einem Neustart im experimentellen " +
+                          "Boot-Modus verschoben werden. Vorher unbedingt ein vollständiges Backup anlegen.")
+                : Hint(""),
+            bootMode,
             slider, box, summary,
             Hint("Tipp: Um C: zu vergrößern, die Wiederherstellungspartition ganz nach hinten schieben " +
                  "(„Freier Platz davor“ auf das Maximum) und danach C: vergrößern."));
         if (!await ShowDialogAsync($"Verschieben: {Describe(p)}", content, "Einplanen"))
             return;
+        if (p.IsSystem)
+        {
+            if (bootMode.IsChecked != true)
+            {
+                ShowMessage(InfoBarSeverity.Warning, "Nicht eingeplant",
+                    "Die Windows-Partition kann nur im experimentellen Boot-Modus verschoben werden.");
+                return;
+            }
+            _allowBootMode = true;
+        }
         var newBefore = (ulong)Math.Round(double.IsNaN(box.Value) ? currentBeforeMiB : box.Value);
         var newStart = lowest + newBefore * MiB;
         if (newStart == p.StartBytes)
@@ -559,6 +587,11 @@ public sealed partial class MainWindow : Window
     {
         if (_plan is null || _queue.Count == 0 || _plan.Error is not null)
             return;
+        if (File.Exists(BootFiles.PlanPath))
+        {
+            ShowBootPending();
+            return;
+        }
 
         var list = new StackPanel { Spacing = 8 };
         list.Children.Add(Hint("Folgende Operationen werden jetzt ausgeführt. Windows fragt dafür nach Administratorrechten."));
@@ -576,25 +609,93 @@ public sealed partial class MainWindow : Window
         Directory.CreateDirectory(dir);
         var planPath = System.IO.Path.Combine(dir, $"plan-{Guid.NewGuid():N}.json");
         await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(
-            new PlanFile { Operations = _queue.ToList(), Fingerprints = _plan.Fingerprints }, EngineJson.Options));
+            new PlanFile { Operations = _queue.ToList(), Fingerprints = _plan.Fingerprints, AllowBootMode = _allowBootMode },
+            EngineJson.Options));
+        WorkerResult? applied;
         try
         {
-            await RunWorkerAsync(["--plan", planPath], "Wird angewendet …");
+            applied = await RunWorkerAsync(["--plan", planPath], "Wird angewendet …");
         }
         finally
         {
             TryDelete(planPath);
         }
+        if (applied is { RebootRequired: true })
+            await OfferRestartAsync();
+    }
+
+    private async Task OfferRestartAsync()
+    {
+        ShowBootPending();
+        var restart = await ShowDialogAsync("Neustart erforderlich",
+            Form(Hint("Der Boot-Modus ist vorbereitet. Beim nächsten Start läuft Partferry vor Windows und führt die " +
+                      "Schritte aus; danach startet Windows normal. Den Rechner währenddessen nicht ausschalten."),
+                 Hint("Alle Programme schließen und Daten speichern.")),
+            "Jetzt neu starten");
+        if (restart)
+            Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 5 /c \"Partferry Boot-Modus\"") { UseShellExecute = false, CreateNoWindow = true });
+    }
+
+    private void ShowBootPending()
+    {
+        ShowMessage(InfoBarSeverity.Warning, "Neustart ausstehend",
+            "Der Boot-Modus ist vorbereitet und läuft beim nächsten Neustart. Abbrechen entfernt ihn wieder, ohne etwas zu ändern.");
+        var cancel = new Button { Content = "Boot-Modus abbrechen" };
+        cancel.Click += async (_, _) => await FinishBootModeAsync();
+        MessageBar.ActionButton = cancel;
+    }
+
+    private void ShowBootResult()
+    {
+        BootResult? boot = null;
+        try
+        {
+            boot = JsonSerializer.Deserialize<BootResult>(File.ReadAllText(BootFiles.ResultPath), EngineJson.Options);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+        var text = boot switch
+        {
+            { Ok: true } => "Die Schritte im Boot-Modus wurden erfolgreich ausgeführt.",
+            { } failed => $"Der Boot-Modus meldet einen Fehler: {failed.Error}",
+            null => "Der Boot-Modus ist gelaufen.",
+        };
+        if (boot is { Remaining.Count: > 0 })
+            text += $" {boot.Remaining.Count} weitere Operation(en) stehen danach noch an.";
+        ShowMessage(boot is { Ok: false } ? InfoBarSeverity.Error : InfoBarSeverity.Success, "Boot-Modus abgeschlossen", text);
+        var finish = new Button { Content = "Abschließen" };
+        finish.Click += async (_, _) => await FinishBootModeAsync();
+        MessageBar.ActionButton = finish;
+    }
+
+    /// <summary>Removes the boot environment and queues the remaining online operations.</summary>
+    private async Task FinishBootModeAsync()
+    {
+        var result = await RunWorkerAsync(["--boot-cleanup"], "Boot-Modus wird abgeschlossen …");
+        if (result is { Remaining.Count: > 0 })
+        {
+            _allowBootMode = false;
+            _queue.Clear();
+            _queue.AddRange(result.Remaining);
+            Replan();
+            RefreshSelection();
+            Render();
+            ShowMessage(InfoBarSeverity.Informational, "Weitere Operationen",
+                _plan?.Error is { } err
+                    ? $"Die übrigen Operationen passen nicht mehr zum aktuellen Stand: {err.Message}"
+                    : "Die übrigen Operationen sind wieder eingeplant. Bitte prüfen und anwenden.");
+        }
     }
 
     /// <summary>Starts the elevated worker, waits for it and reloads the layout.</summary>
-    private async Task RunWorkerAsync(string[] arguments, string title)
+    private async Task<WorkerResult?> RunWorkerAsync(string[] arguments, string title)
     {
         var worker = System.IO.Path.Combine(AppContext.BaseDirectory, "Partferry.Worker.exe");
         if (!File.Exists(worker))
         {
             ShowMessage(InfoBarSeverity.Error, "Worker fehlt", $"{worker} wurde nicht gefunden.");
-            return;
+            return null;
         }
         var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Partferry");
         Directory.CreateDirectory(dir);
@@ -606,6 +707,7 @@ public sealed partial class MainWindow : Window
         ApplyButton.IsEnabled = false;
         ShowMessage(InfoBarSeverity.Informational, title, "Bitte warten, bis alle Operationen abgeschlossen sind.");
         (InfoBarSeverity Severity, string Title, string Message)? outcome = null;
+        WorkerResult? result = null;
         try
         {
             using var process = Process.Start(new ProcessStartInfo(worker)
@@ -617,10 +719,15 @@ public sealed partial class MainWindow : Window
             }) ?? throw new InvalidOperationException("Worker konnte nicht gestartet werden.");
             await Task.WhenAll(process.WaitForExitAsync(), WatchProgressAsync(process));
 
-            var result = File.Exists(resultPath)
+            result = File.Exists(resultPath)
                 ? JsonSerializer.Deserialize<WorkerResult>(await File.ReadAllTextAsync(resultPath), EngineJson.Options)
                 : null;
-            if (result is { Ok: true })
+            if (result is { Ok: true, RebootRequired: true })
+            {
+                outcome = (InfoBarSeverity.Warning, "Neustart erforderlich",
+                    "Der Boot-Modus ist vorbereitet. Die Schritte laufen beim nächsten Neustart.");
+            }
+            else if (result is { Ok: true })
             {
                 var details = string.Join(" ", result.Steps.Select(s => s.Message).Where(m => !string.IsNullOrEmpty(m)));
                 outcome = (InfoBarSeverity.Success, "Fertig",
@@ -634,6 +741,7 @@ public sealed partial class MainWindow : Window
                     (done > 0 ? $"{done} Operation(en) wurden vorher erfolgreich ausgeführt." : ""));
             }
             _queue.Clear();
+            _allowBootMode = false;
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -656,9 +764,10 @@ public sealed partial class MainWindow : Window
             // An interrupted move takes precedence over the result message.
             if (Engine.ReadJournal(Engine.JournalPath) is { } journal)
                 ShowResumeOffer(journal);
-            else
+            else if (result is not { RebootRequired: true })
                 ShowMessage(o.Severity, o.Title, o.Message);
         }
+        return result;
     }
 
     private static void TryDelete(string path)

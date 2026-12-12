@@ -11,7 +11,7 @@
     <RootNamespace>Partferry.Worker</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -26,7 +26,12 @@
     <EngineDll>$(MSBuildThisFileDirectory)..\..\engine\target\release\partferry_engine.dll</EngineDll>
     <EngineDll Condition="!Exists('$(EngineDll)')">$(MSBuildThisFileDirectory)..\..\engine\target\debug\partferry_engine.dll</EngineDll>
   </PropertyGroup>
+  <PropertyGroup>
+    <Pfboot>$(MSBuildThisFileDirectory)..\..\engine\target\release\pfboot.exe</Pfboot>
+    <Pfboot Condition="!Exists('$(Pfboot)')">$(MSBuildThisFileDirectory)..\..\engine\target\debug\pfboot.exe</Pfboot>
+  </PropertyGroup>
   <ItemGroup>
+    <None Include="$(Pfboot)" Condition="Exists('$(Pfboot)')" Link="pfboot.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
