@@ -74,7 +74,9 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Smoke test – published app starts
         shell: pwsh
-        run: ./tests/smoke-start.ps1 -Exe dist/app/Partferry.exe
+        run: |
+          Get-ChildItem dist/app -Recurse -Include *.pri, *.xbf | ForEach-Object { Write-Host "Ressource: $($_.FullName.Substring((Resolve-Path dist/app).Path.Length))" }
+          ./tests/smoke-start.ps1 -Exe dist/app/Partferry.exe
 
       - name: Sign program files
         if: env.SIGNING_ENABLED == 'true'
