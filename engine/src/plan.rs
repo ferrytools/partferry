@@ -119,10 +119,6 @@ impl Operation {
 pub struct PlanInput {
     pub disks: Vec<Disk>,
     pub operations: Vec<Operation>,
-    /// Experimental: allow operations that need a restart into the boot
-    /// environment (moving the running Windows partition).
-    #[serde(default)]
-    pub allow_boot_mode: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,8 +127,6 @@ pub struct Step {
     pub index: usize,
     pub description: String,
     pub warnings: Vec<String>,
-    /// Runs in the boot environment after a restart, not online.
-    pub requires_reboot: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -183,35 +177,9 @@ pub fn plan(input: PlanInput) -> PlanOutput {
 
     let mut steps = Vec::new();
     let mut error = None;
-    let mut online_seen = false;
     for (index, op) in input.operations.iter().enumerate() {
-        let reboot = is_boot_mode_op(&disks, op);
-        if reboot && !input.allow_boot_mode {
-            error = Some(PlanError {
-                index,
-                message: "Die laufende Windows-Partition kann im Betrieb nicht verschoben werden. \
-                          Das geht nur mit dem experimentellen Boot-Modus."
-                    .into(),
-            });
-            break;
-        }
-        if reboot && online_seen {
-            error = Some(PlanError {
-                index,
-                message: "Operationen mit Neustart müssen am Anfang der Warteschlange stehen. \
-                          Bitte zuerst diese einplanen und danach die übrigen."
-                    .into(),
-            });
-            break;
-        }
-        online_seen |= !reboot;
         match apply(&mut disks, op) {
-            Ok((description, mut warnings)) => {
-                if reboot {
-                    warnings.extend(boot_mode_warnings());
-                }
-                steps.push(Step { index, description, warnings, requires_reboot: reboot })
-            }
+            Ok((description, warnings)) => steps.push(Step { index, description, warnings }),
             Err(message) => {
                 error = Some(PlanError { index, message });
                 break;
@@ -222,28 +190,6 @@ pub fn plan(input: PlanInput) -> PlanOutput {
 }
 
 type StepResult = Result<(String, Vec<String>), String>;
-
-/// Moving the running Windows partition can only happen from the boot environment.
-fn is_boot_mode_op(disks: &[Disk], op: &Operation) -> bool {
-    let Operation::Move { disk, start_bytes, .. } = op else { return false };
-    disks
-        .iter()
-        .find(|d| d.number == Some(*disk))
-        .and_then(|d| d.partitions.iter().find(|p| p.start_bytes == *start_bytes))
-        .is_some_and(|p| p.is_system)
-}
-
-fn boot_mode_warnings() -> Vec<String> {
-    vec![
-        "EXPERIMENTELL: Dieser Schritt läuft nach einem Neustart in einer Partferry-Umgebung (WinRE). \
-         Bitte zuerst in einer virtuellen Maschine testen und vorher ein vollständiges Backup anlegen."
-            .into(),
-        "Der Rechner startet dafür neu und darf bis zum Abschluss nicht ausgeschaltet werden. \
-         Danach startet Windows wieder normal; die übrigen Operationen werden dann erneut zur Bestätigung angezeigt."
-            .into(),
-        "Ist BitLocker aktiv, wird der Schutz für zwei Neustarts ausgesetzt.".into(),
-    ]
-}
 
 fn apply(disks: &mut [Disk], op: &Operation) -> StepResult {
     let used_letters: Vec<char> = disks
@@ -830,8 +776,11 @@ const ESTIMATED_COPY_BYTES_PER_SEC: u64 = 150 * MIB;
 fn move_partition(disk: &mut Disk, start: u64, new_start: u64) -> StepResult {
     let i = find_partition(disk, start)?;
     let p = &disk.partitions[i];
-    if p.is_system && disk.style != PartitionStyle::Gpt {
-        return Err("Der Boot-Modus unterstützt nur GPT-Datenträger (UEFI).".into());
+    if p.is_system {
+        return Err(
+            "Die laufende Windows-Partition kann im Betrieb nicht verschoben werden (dafür kommt der Boot-Modus)."
+                .into(),
+        );
     }
     if disk.is_system_disk && matches!(p.role, PartitionRole::EfiSystem | PartitionRole::MicrosoftReserved) {
         return Err(format!("{} wird zum Starten von Windows benötigt und wird nicht verschoben.", p.type_name));
@@ -968,7 +917,7 @@ mod tests {
     }
 
     fn run(disks: Vec<Disk>, ops: Vec<Operation>) -> PlanOutput {
-        plan(PlanInput { disks, operations: ops, allow_boot_mode: false })
+        plan(PlanInput { disks, operations: ops })
     }
 
     fn create(disk: u32, start_mib: u64, size_mib: u64, fs: Option<&str>) -> Operation {
@@ -1306,50 +1255,6 @@ mod tests {
             drive_letter: None,
         };
         assert!(run(vec![d], vec![op]).error.unwrap().message.contains("nicht vollständig frei"));
-    }
-
-    /// Fictional disk with 1 GB free space in front of C: (e.g. after deleting an old partition).
-    fn disk_with_gap_before_c() -> Disk {
-        let mut d = system_disk();
-        d.partitions[2].start_bytes = 1117 * MIB;
-        d.partitions[2].size_bytes = 49 * GIB;
-        recompute_unallocated(&mut d);
-        d
-    }
-
-    #[test]
-    fn boot_mode_moves_system_partition_first() {
-        let input = |ops, allow| {
-            plan(PlanInput { disks: vec![disk_with_gap_before_c()], operations: ops, allow_boot_mode: allow })
-        };
-        let mv = Operation::Move { disk: 0, start_bytes: 1117 * MIB, new_start_bytes: 117 * MIB };
-        let grow = Operation::Resize { disk: 0, start_bytes: 117 * MIB, new_size_bytes: 50 * GIB };
-
-        let out = input(vec![mv.clone(), grow.clone()], false);
-        assert!(out.error.unwrap().message.contains("Boot-Modus"));
-
-        let out = input(vec![mv.clone(), grow], true);
-        assert!(out.error.is_none(), "{:?}", out.error);
-        assert!(out.steps[0].requires_reboot && !out.steps[1].requires_reboot);
-        assert!(out.steps[0].warnings.iter().any(|w| w.contains("EXPERIMENTELL")));
-        assert_eq!(out.disks[0].partitions[2].start_bytes, 117 * MIB);
-        assert_eq!(out.disks[0].partitions[2].size_bytes, 50 * GIB);
-
-        let label = Operation::SetLabel { disk: 0, start_bytes: 1117 * MIB, label: "X".into() };
-        let out = input(vec![label, mv], true);
-        assert!(out.error.unwrap().message.contains("am Anfang"));
-    }
-
-    #[test]
-    fn boot_mode_needs_gpt() {
-        let mut d = disk_with_gap_before_c();
-        d.style = PartitionStyle::Mbr;
-        let out = plan(PlanInput {
-            disks: vec![d],
-            operations: vec![Operation::Move { disk: 0, start_bytes: 1117 * MIB, new_start_bytes: 117 * MIB }],
-            allow_boot_mode: true,
-        });
-        assert!(out.error.unwrap().message.contains("GPT"));
     }
 
     #[test]

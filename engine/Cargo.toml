@@ -14,10 +14,6 @@ crate-type = ["rlib", "cdylib"]
 name = "pfcli"
 path = "src/bin/pfcli.rs"
 
-[[bin]]
-name = "pfboot"
-path = "src/bin/pfboot.rs"
-
 [dependencies]
 crc32fast = "1.5"
 serde = { version = "1", features = ["derive"] }

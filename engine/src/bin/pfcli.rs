@@ -107,11 +107,7 @@ fn run_plan(file: &str) -> i32 {
             return 1;
         }
     };
-    let out = partferry_engine::plan::plan(partferry_engine::plan::PlanInput {
-        disks,
-        operations: ops,
-        allow_boot_mode: false,
-    });
+    let out = partferry_engine::plan::plan(partferry_engine::plan::PlanInput { disks, operations: ops });
     println!("{}", serde_json::to_string_pretty(&out).unwrap());
     i32::from(out.error.is_some())
 }
