@@ -7,9 +7,12 @@
 
 Partferry ist Teil der [ferrytools](https://github.com/ferrytools) und Open Source (GPL-3.0).
 
-> ⚠️ **Frühe Entwicklungsphase.** Partferry kann Datenträger initialisieren und Partitionen
-> anlegen, löschen, formatieren, in der Größe ändern und absturzsicher verschieben.
-> Bitte nur mit Backup verwenden.
+Partferry kann Datenträger initialisieren und Partitionen anlegen, löschen, formatieren,
+kopieren, in der Größe ändern und absturzsicher verschieben – mit Vorschau wie bei GParted.
+
+> ⚠️ Partitionsänderungen können Daten kosten. **Vor jeder Änderung ein Backup anlegen.**
+> Der **Boot-Modus** (Windows-Partition verschieben) ist **experimentell** und sollte zuerst in
+> einer virtuellen Maschine getestet werden.
 
 ## Ziele
 
