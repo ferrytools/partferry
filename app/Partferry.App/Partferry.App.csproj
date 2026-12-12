@@ -35,7 +35,7 @@
     <EngineDll Condition="!Exists('$(EngineDll)')">$(MSBuildThisFileDirectory)..\..\engine\target\debug\partferry_engine.dll</EngineDll>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(EngineDll)" Condition="Exists('$(EngineDll)')" Link="partferry_engine.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <!-- The elevated helper is shipped next to Partferry.exe. -->
   <Target Name="BuildAndCopyWorker" AfterTargets="Build">

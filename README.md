@@ -63,6 +63,12 @@ dotnet build app/Partferry.Worker/Partferry.Worker.csproj -c Release
   -Pfcli engine/target/release/pfcli.exe
 ```
 
+## Installation
+
+Fertige Installer und portable ZIP-Archive gibt es unter
+[Releases](https://github.com/ferrytools/partferry/releases). Wie ein Release entsteht und wie das
+Code-Signing eingerichtet wird, steht in [docs/RELEASE.md](docs/RELEASE.md).
+
 ## Sicherheit
 
 Partferry wird mit Partitionstabellen arbeiten. Bis eine Version als stabil markiert ist:
