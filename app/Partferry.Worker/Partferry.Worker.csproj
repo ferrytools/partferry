@@ -10,6 +10,7 @@
     <AssemblyName>Partferry.Worker</AssemblyName>
     <RootNamespace>Partferry.Worker</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\Partferry.App\Assets\partferry.ico</ApplicationIcon>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Version>0.5.0</Version>
   </PropertyGroup>

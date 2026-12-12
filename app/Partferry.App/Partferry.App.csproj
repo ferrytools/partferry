@@ -7,6 +7,7 @@
     <RootNamespace>Partferry.App</RootNamespace>
     <AssemblyName>Partferry</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\partferry.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
@@ -23,6 +24,11 @@
     <Product>Partferry</Product>
     <Company>ferrytools</Company>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\partferry.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\partferry-64.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.*" />

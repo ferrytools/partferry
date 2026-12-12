@@ -20,7 +20,7 @@
         <!-- Custom title bar -->
         <Grid x:Name="AppTitleBar" Padding="16,0,0,0">
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                <FontIcon Glyph="&#xEDA2;" FontSize="16" />
+                <Image x:Name="TitleIcon" Width="18" Height="18" VerticalAlignment="Center" />
                 <TextBlock Text="Partferry" Style="{StaticResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="VersionText" Style="{StaticResource CaptionTextBlockStyle}"
                            VerticalAlignment="Center" Opacity="0.7" />

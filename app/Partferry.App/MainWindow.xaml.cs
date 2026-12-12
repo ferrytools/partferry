@@ -43,9 +43,29 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1400, 900));
+        SetLogo();
         Root.ActualThemeChanged += (_, _) => Render();
         BuildLegend();
         _ = LoadAsync();
+    }
+
+    /// <summary>Window/taskbar icon and title-bar logo; a missing file must never stop the app.</summary>
+    private void SetLogo()
+    {
+        var assets = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets");
+        try
+        {
+            var ico = System.IO.Path.Combine(assets, "partferry.ico");
+            if (File.Exists(ico))
+                AppWindow.SetIcon(ico);
+            var png = System.IO.Path.Combine(assets, "partferry-64.png");
+            if (File.Exists(png))
+                TitleIcon.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(png));
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("Logo", ex);
+        }
     }
 
     // ---------------------------------------------------------------- loading
