@@ -58,7 +58,7 @@ jobs:
             foreach ($dll in 'VCRUNTIME140', 'MSVCP140') {
               if ($text.IndexOf($dll, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$exe hängt von $dll.dll ab" }
             }
-            Write-Host "$exe: ohne VC-Laufzeit gelinkt"
+            Write-Host "${exe}: ohne VC-Laufzeit gelinkt"
           }
 
       - name: Smoke test – list the runner's real disks (read-only)
