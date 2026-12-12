@@ -62,9 +62,9 @@ public static partial class Engine
         EngineJson.Unwrap<Disk>(Take(pf_inspect_image(path)));
 
     /// <summary>Simulates and validates an operation queue against the given layout.</summary>
-    public static PlanResult Plan(IReadOnlyList<Disk> disks, IReadOnlyList<Operation> operations)
+    public static PlanResult Plan(IReadOnlyList<Disk> disks, IReadOnlyList<Operation> operations, bool allowBootMode = false)
     {
-        var input = System.Text.Json.JsonSerializer.Serialize(new PlanInput(disks, operations), EngineJson.Options);
+        var input = System.Text.Json.JsonSerializer.Serialize(new PlanInput(disks, operations, allowBootMode), EngineJson.Options);
         return EngineJson.Unwrap<PlanResult>(Take(pf_plan(input)));
     }
 

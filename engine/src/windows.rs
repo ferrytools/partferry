@@ -443,6 +443,16 @@ fn volume_info(vol: &str) -> Option<VolumeInfo> {
     })
 }
 
+/// Volume GUID paths (`\\?\Volume{…}\`) of all volumes.
+pub fn volume_paths() -> Vec<String> {
+    enumerate_volumes().into_iter().map(|v| v.path).collect()
+}
+
+/// Volume GUID path of a partition, if Windows has a volume for it.
+pub fn volume_path_of(disk: u32, partition: u32) -> Option<String> {
+    enumerate_volumes().into_iter().find(|v| v.disk == disk && v.partition == partition).map(|v| v.path)
+}
+
 pub(crate) fn system_root() -> Option<String> {
     let mut buf = [0u16; 261];
     // SAFETY: buffer valid for its length.

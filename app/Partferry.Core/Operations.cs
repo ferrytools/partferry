@@ -59,7 +59,7 @@ public sealed record Operation
         new() { Op = "setDriveLetter", Disk = disk, StartBytes = start, DriveLetter = driveLetter };
 }
 
-public sealed record PlanStep(int Index, string Description, IReadOnlyList<string> Warnings);
+public sealed record PlanStep(int Index, string Description, IReadOnlyList<string> Warnings, bool RequiresReboot = false);
 
 public sealed record PlanError(int Index, string Message);
 
@@ -77,19 +77,25 @@ public sealed record PlanFile
 {
     public required IReadOnlyList<Operation> Operations { get; init; }
     public required Dictionary<uint, string> Fingerprints { get; init; }
+    /// <summary>Experimental: operations that need the boot environment are allowed.</summary>
+    public bool AllowBootMode { get; init; }
 }
 
 /// <summary>What the worker writes back.</summary>
 public sealed record WorkerResult
 {
     public bool Ok { get; init; }
+    /// <summary>The boot environment is prepared; a restart runs the remaining boot steps.</summary>
+    public bool RebootRequired { get; init; }
+    /// <summary>After <c>--boot-cleanup</c>: online operations to offer again.</summary>
+    public IReadOnlyList<Operation> Remaining { get; init; } = [];
     public string? Error { get; init; }
     public List<WorkerStepResult> Steps { get; init; } = [];
 }
 
 public sealed record WorkerStepResult(int Index, string Description, bool Ok, string? Message);
 
-internal sealed record PlanInput(IReadOnlyList<Disk> Disks, IReadOnlyList<Operation> Operations);
+internal sealed record PlanInput(IReadOnlyList<Disk> Disks, IReadOnlyList<Operation> Operations, bool AllowBootMode);
 
 /// <summary>Request for <see cref="Engine.Move"/> (mirrors MoveRequest in engine/src/windows_move.rs).</summary>
 public sealed record MoveRequest(uint Disk, ulong StartBytes, ulong NewStartBytes, string JournalPath, bool ReenableWinre);
@@ -125,4 +131,37 @@ public sealed record CopyRequest(uint Disk, ulong StartBytes, uint TargetDisk, u
 public sealed record RawOutcome
 {
     public IReadOnlyList<string> Notes { get; init; } = [];
+}
+
+public sealed record DiskRef(uint Number, string DiskId);
+
+/// <summary>Mirrors BootPlan in engine/src/bootplan.rs.</summary>
+public sealed record BootPlan
+{
+    public int Version { get; init; } = 1;
+    public required IReadOnlyList<Operation> Operations { get; init; }
+    public required IReadOnlyList<DiskRef> Disks { get; init; }
+    public required string WindowsLoader { get; init; }
+    public required string BootEntry { get; init; }
+    public required string RamdiskOptions { get; init; }
+    public IReadOnlyList<Operation> Remaining { get; init; } = [];
+}
+
+public sealed record BootStepResult(string Description, bool Ok, string Message);
+
+/// <summary>Written by pfboot.exe after the boot environment ran.</summary>
+public sealed record BootResult
+{
+    public bool Ok { get; init; }
+    public string? Error { get; init; }
+    public IReadOnlyList<BootStepResult> Steps { get; init; } = [];
+    public IReadOnlyList<Operation> Remaining { get; init; } = [];
+}
+
+public static class BootFiles
+{
+    public static string Directory { get; } = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Partferry", "boot");
+    public static string PlanPath => System.IO.Path.Combine(Directory, "plan.json");
+    public static string ResultPath => System.IO.Path.Combine(Directory, "result.json");
 }

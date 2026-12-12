@@ -59,7 +59,7 @@ jobs:
           dotnet publish app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained -p:Version=$v -o dist/app
           dotnet publish app/Partferry.Worker/Partferry.Worker.csproj -c Release -r win-x64 --self-contained -p:Version=$v -o dist/app
           Copy-Item engine/target/release/pfcli.exe dist/app/
-          foreach ($f in 'Partferry.exe', 'Partferry.Worker.exe', 'partferry_engine.dll', 'pfcli.exe') {
+          foreach ($f in 'Partferry.exe', 'Partferry.Worker.exe', 'partferry_engine.dll', 'pfcli.exe', 'pfboot.exe') {
             if (-not (Test-Path "dist/app/$f")) { throw "$f fehlt im Paket" }
           }
 
@@ -85,6 +85,7 @@ jobs:
             ${{ github.workspace }}\dist\app\Partferry.Core.dll
             ${{ github.workspace }}\dist\app\partferry_engine.dll
             ${{ github.workspace }}\dist\app\pfcli.exe
+            ${{ github.workspace }}\dist\app\pfboot.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256

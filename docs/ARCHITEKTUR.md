@@ -124,6 +124,32 @@ Die Unit-Tests simulieren Abstürze an jeder Blockgrenze, mit und ohne halb gesc
 jede der drei Regeln einzeln verletzt lässt sie fehlschlagen. Die CI verschiebt auf einer VHDX
 echte Daten (mit Prüfsummen und chkdsk), einmal mit simuliertem Absturz und Fortsetzen.
 
+## Boot-Modus (experimentell, Meilenstein 4)
+
+Die laufende Windows-Partition lässt sich nicht im Betrieb verschieben – etwa um C: nach links in
+freien Platz zu vergrößern. Dafür startet Partferry einmalig eine eigene Umgebung:
+
+1. Der Worker kopiert das lokale **WinRE-Abbild** (`reagentc /info`), baut `pfboot.exe` mit DISM
+   ein (`winpeshl.ini` startet pfboot statt der Wiederherstellungsoberfläche) und legt das
+   Abbild samt `boot.sdi` unter `%ProgramData%\Partferry\boot` ab.
+2. Er legt einen BCD-Eintrag für den Start aus einer **RAM-Disk** an und aktiviert ihn nur per
+   `bcdedit /bootsequence` (einmalig). Geht vor dem eigentlichen Verschieben etwas schief, startet
+   der Rechner danach wieder ganz normal Windows. Ist BitLocker aktiv, wird der Schutz für zwei
+   Neustarts ausgesetzt.
+3. `pfboot` liest den Boot-Plan, ordnet Datenträger über ihre GPT-Kennung zu (Nummern können sich
+   in WinPE ändern) und verschiebt mit derselben Engine wie im Betrieb. Das Journal liegt auf der
+   EFI-Systempartition, die nie verschoben wird. Solange eine Verschiebung läuft, macht sich
+   pfboot zum BCD-Standard – nach einem Stromausfall wird also fortgesetzt statt ein halb
+   verschobenes Windows zu starten.
+4. Danach wird Windows wieder Standard, die Partferry-Einträge werden entfernt, das Ergebnis
+   gespeichert und neu gestartet. Partferry zeigt das Ergebnis an, räumt auf und plant die
+   übrigen Operationen (z. B. „C: vergrößern“) erneut zur Bestätigung ein.
+
+Grenzen: nur UEFI/GPT; nur „Verschieben“ im Boot-Modus; Operationen mit Neustart müssen am Anfang
+der Warteschlange stehen. Die CI testet pfboot im Testmodus gegen eine VHDX und baut WinRE-Abbild
+und BCD-Eintrag zur Probe (falls der Runner WinRE hat) – einen echten Neustart kann sie nicht
+testen. **Vor dem Einsatz auf echter Hardware in einer VM testen.**
+
 ## Was online geht – und was nicht
 
 | Operation | Online | Hinweis |
@@ -136,7 +162,7 @@ echte Daten (mit Prüfsummen und chkdsk), einmal mit simuliertem Absturz und For
 | FAT32 über 32 GB | ✅ | eigener Formatierer bis 2 TB (`engine/src/fat32.rs`, gegen `fsck.fat` und `chkdsk` getestet) |
 | Bezeichnung / Laufwerksbuchstabe ändern | ✅ | `SetVolumeLabelW`, `MSFT_Partition.Add/RemoveAccessPath` |
 | Wiederherstellungspartition verschieben | ✅ | `reagentc /disable`, verschieben, `reagentc /enable` |
-| Systempartition nach links vergrößern | ❌ | Startsektor von C: ändert sich → Boot-Modus |
+| Systempartition nach links vergrößern | ⚠️ | experimenteller Boot-Modus: C: nach links verschieben, danach online vergrößern |
 | Volumes mit gesperrten Dateien verschieben | ❌ | Boot-Modus |
 
 ## Roadmap
@@ -147,6 +173,7 @@ echte Daten (mit Prüfsummen und chkdsk), einmal mit simuliertem Absturz und For
    End-to-End-Tests gegen VHDX in der CI
 3. **Meilenstein 3 – Verschieben** ✅: Datenpartitionen und Wiederherstellungspartition verschieben,
    Journal mit Fortsetzen nach Unterbrechung
-4. **Meilenstein 4 – Boot-Modus**: native NT-Anwendung über `BootExecute`
+4. **Meilenstein 4 – Boot-Modus** ⚠️ experimentell: WinRE-RAM-Disk mit pfboot (statt nativer
+   `BootExecute`-Anwendung, weil dort die volle Engine samt Journal läuft)
 5. **Später**: logische MBR-Partitionen, weitere Dateisysteme (ext4 u. a.),
    MBR↔GPT-Konvertierung, Klonen ganzer Datenträger

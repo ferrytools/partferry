@@ -12,19 +12,25 @@ using Partferry.Worker;
 // (fingerprint mismatch), nothing is executed.
 
 //   Partferry.Worker.exe --resume --result <result.json>
+//   Partferry.Worker.exe --boot-cleanup --result <result.json>
+//   Partferry.Worker.exe --boot-selftest --result <result.json>
 //
 // --resume continues an interrupted partition move from its journal.
+// --boot-cleanup reads the boot-mode result after the restart and removes the boot environment.
+// --boot-selftest builds the boot environment and removes it again (no restart).
 
 string? planPath = null, resultPath = null;
 var resume = args.Contains("--resume");
+var bootCleanup = args.Contains("--boot-cleanup");
+var bootSelfTest = args.Contains("--boot-selftest");
 for (var i = 0; i < args.Length - 1; i++)
 {
     if (args[i] == "--plan") planPath = args[i + 1];
     if (args[i] == "--result") resultPath = args[i + 1];
 }
-if ((planPath is null && !resume) || resultPath is null)
+if ((planPath is null && !resume && !bootCleanup && !bootSelfTest) || resultPath is null)
 {
-    Console.Error.WriteLine("usage: Partferry.Worker (--plan <plan.json> | --resume) --result <result.json>");
+    Console.Error.WriteLine("usage: Partferry.Worker (--plan <plan.json> | --resume | --boot-cleanup | --boot-selftest) --result <result.json>");
     return 2;
 }
 
@@ -60,14 +66,38 @@ try
         return 0;
     }
 
+    if (bootCleanup)
+    {
+        var boot = BootMode.Cleanup();
+        var text = boot is null ? "Kein Boot-Modus vorbereitet." : boot.Ok ? "Boot-Modus erfolgreich abgeschlossen." : $"Boot-Modus: {boot.Error}";
+        foreach (var bootStep in boot?.Steps ?? [])
+            result.Steps.Add(new WorkerStepResult(result.Steps.Count, bootStep.Description, bootStep.Ok, bootStep.Message));
+        result = result with { Ok = boot?.Ok ?? true, Error = boot is { Ok: false } ? boot.Error : null, Remaining = boot?.Remaining ?? [] };
+        Save();
+        Console.WriteLine(text);
+        return result.Ok ? 0 : 1;
+    }
+
+    if (bootSelfTest)
+    {
+        var message = new BootMode().Prepare([], [], Engine.EnumerateDisks(), selfTest: true);
+        result.Steps.Add(new WorkerStepResult(0, "Boot-Modus-Selbsttest", true, message));
+        result = result with { Ok = true };
+        Save();
+        Console.WriteLine(message);
+        return 0;
+    }
+
     if (Engine.ReadJournal(Engine.JournalPath) is not null)
         throw new StorageException("Es gibt eine unterbrochene Verschiebung. Bitte zuerst fortsetzen.");
+    if (File.Exists(BootFiles.PlanPath))
+        throw new StorageException("Ein Boot-Modus ist vorbereitet und wartet auf den Neustart.");
 
     var plan = JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath!), EngineJson.Options)
                ?? throw new StorageException("Leere Plandatei");
 
     var live = Engine.EnumerateDisks();
-    var check = Engine.Plan(live, plan.Operations);
+    var check = Engine.Plan(live, plan.Operations, plan.AllowBootMode);
     if (check.Error is { } err)
         throw new StorageException($"Schritt {err.Index + 1} ist auf dem aktuellen Stand nicht mehr gültig: {err.Message}");
     foreach (var (disk, fingerprint) in check.Fingerprints)
@@ -76,6 +106,22 @@ try
             throw new StorageException(
                 $"Das Layout von Datenträger {disk} hat sich seit der Planung geändert. Es wurde nichts verändert. " +
                 "Bitte aktualisieren und die Operationen erneut einplanen.");
+    }
+
+    // Steps that need the boot environment come first (the engine enforces that):
+    // prepare it and hand over everything else for after the restart.
+    var bootSteps = check.Steps.TakeWhile(planned => planned.RequiresReboot).ToList();
+    if (bootSteps.Count > 0)
+    {
+        var bootOps = bootSteps.Select(planned => plan.Operations[planned.Index]).ToList();
+        var remaining = plan.Operations.Skip(bootSteps.Count).ToList();
+        var message = new BootMode().Prepare(bootOps, remaining, live, selfTest: false);
+        foreach (var planned in bootSteps)
+            result.Steps.Add(new WorkerStepResult(planned.Index, planned.Description, true, "wird nach dem Neustart ausgeführt"));
+        result = result with { Ok = true, RebootRequired = true };
+        Save();
+        Console.WriteLine(message);
+        return 0;
     }
 
     using var storage = new StorageApi { LiveDisks = live };

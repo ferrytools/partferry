@@ -67,6 +67,17 @@ jobs:
           ./tests/vhdx-integration.ps1
           -Worker app/Partferry.Worker/bin/Release/net10.0-windows10.0.19041.0/win-x64/Partferry.Worker.exe
           -Pfcli engine/target/release/pfcli.exe
+          -Pfboot engine/target/release/pfboot.exe
+
+      - name: Boot-mode self test (build WinRE image + BCD entry, then remove; no restart)
+        shell: pwsh
+        run: |
+          $worker = 'app/Partferry.Worker/bin/Release/net10.0-windows10.0.19041.0/win-x64/Partferry.Worker.exe'
+          & $worker --boot-selftest --result boot-selftest.json | Out-Host
+          $r = Get-Content boot-selftest.json -Raw | ConvertFrom-Json
+          if ($r.ok) { Write-Host 'Selbsttest erfolgreich'; exit 0 }
+          if ($r.error -match 'WinRE|UEFI') { Write-Warning "Selbsttest übersprungen: $($r.error)"; exit 0 }
+          throw "Boot-Modus-Selbsttest fehlgeschlagen: $($r.error)"
 
       - name: Build WinUI app
         run: dotnet build app/Partferry.App/Partferry.App.csproj -c Release -p:Platform=x64

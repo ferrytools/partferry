@@ -5,6 +5,7 @@
 //! Nothing in this crate writes to a disk yet: the planner only simulates
 //! operations; the elevated worker executes them via the Windows Storage API.
 
+pub mod bootplan;
 pub mod fat32;
 pub mod ffi;
 pub mod fs;
