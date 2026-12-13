@@ -21,15 +21,30 @@ Ohne Tag baut der Workflow nur die Pakete und lädt sie als Artefakt hoch: bei P
 (mit Änderungen an Installer, App oder Workflow) signiert, bei manuellem Start unsigniert –
 die Verbundanmeldeinformationen in Azure gelten nur für Tags und Pull Requests.
 
+## Release nachträglich bauen
+
+Ist ein Release-Lauf fehlgeschlagen (z. B. weil das Signing noch nicht eingerichtet war):
+*Actions → Release → Run workflow*, bei **tag** den vorhandenen Tag eintragen (z. B. `v1.0.0`).
+Der Lauf baut genau diesen Stand, signiert ihn und hängt die Dateien an das bestehende Release
+an. Der Tag muss dafür nicht neu gesetzt werden.
+
 ## Code-Signing einrichten (einmalig)
 
 Voraussetzung: ein Azure-Artifact-Signing-Konto mit Zertifikatprofil (Public Trust).
 
+Der Release-Job läuft in der GitHub-Umgebung **`release`** (wird beim ersten Lauf automatisch
+angelegt). Dadurch meldet sich GitHub bei Azure immer mit derselben Kennung an – **eine**
+Verbundanmeldeinformation genügt für alle Tags, Pull Requests und manuellen Läufe.
+
 1. **App-Registrierung** in Entra ID anlegen (z. B. „partferry-release“).
-2. Unter *Zertifikate & Geheimnisse → Verbundanmeldeinformationen* eine Anmeldeinformation für
-   GitHub Actions anlegen:
-   - Organisation `ferrytools`, Repository `partferry`
-   - Entitätstyp **Tag**, Muster `v*` (für Releases); optional zusätzlich **Pull Request**
+2. Unter *Zertifikate & Geheimnisse → Verbundanmeldeinformationen* hinzufügen:
+   - Szenario **Anderer Aussteller**
+   - Aussteller `https://token.actions.githubusercontent.com`
+   - Typ **Explizite Betreffzuordnung**, Wert
+     `repo:ferrytools@356587010/partferry@1488057142:environment:release`
+     (GitHub verwendet für dieses Repository Kennungen mit IDs; die Vorlage „GitHub Actions“
+     im Portal erzeugt das Namensformat und passt deshalb nicht.)
+   - Zielgruppe `api://AzureADTokenExchange`
 3. Der App-Registrierung auf dem Zertifikatprofil die Rolle
    **„Artifact Signing Certificate Profile Signer“** zuweisen.
 4. In GitHub unter *Settings → Secrets and variables → Actions* eintragen:
@@ -43,4 +58,8 @@ Voraussetzung: ein Azure-Artifact-Signing-Konto mit Zertifikatprofil (Public Tru
    | Variable | `ARTIFACT_SIGNING_ACCOUNT` | Name des Signing-Kontos |
    | Variable | `ARTIFACT_SIGNING_PROFILE` | Name des Zertifikatprofils |
 
-Fehlt eines davon, läuft der Workflow trotzdem durch und warnt, dass die Dateien nicht signiert sind.
+Optional lässt sich die Umgebung `release` unter *Settings → Environments* absichern, z. B. mit
+einer Freigabe durch dich vor jedem Signieren.
+
+Schlägt das Signing bei einem Release fehl, bricht der Lauf ab – es entsteht nie ein unsigniertes
+Release. Bei Testpaketen (Pull Requests, manuelle Läufe ohne Tag) wird dann unsigniert weitergebaut.
