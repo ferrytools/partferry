@@ -1,7 +1,8 @@
 name: Release
 
 # Tag push (v1.2.3) → build, sign (if configured), installer + portable ZIP, GitHub release draft.
-# Manual run with "tag" → rebuild that release (e.g. after fixing signing) and attach the files.
+# Manual run with a NEW tag (from main) → set that version, build, sign, create the tag and a release draft.
+# Manual run with an EXISTING tag → rebuild exactly that release and attach the files.
 # Pull requests touching the packaging and manual runs without tag only build and upload artifacts.
 #
 # The job runs in the GitHub environment "release", so Azure always sees the same OIDC subject
@@ -18,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Bestehendes Release neu bauen und Dateien anhängen (z. B. v1.0.0); leer = nur Testpaket'
+        description: 'Version, z. B. v1.0.1 – neu: Release aus main erstellen; vorhanden: Release neu bauen; leer: nur Testpaket'
         required: false
         default: ''
 
@@ -40,14 +41,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_TAG || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Release mode
+        id: mode
+        shell: pwsh
+        run: |
+          $tag = '${{ env.RELEASE_TAG }}'
+          if (-not $tag) { $mode = 'test' }
+          else {
+            if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag '$tag' hat nicht die Form vX.Y.Z (z. B. v1.0.1)." }
+            git rev-parse -q --verify "refs/tags/$tag" | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              $mode = if ('${{ github.event_name }}' -eq 'push') { 'tag-push' } else { 'rebuild' }
+              git checkout -q "refs/tags/$tag"
+              if ($LASTEXITCODE -ne 0) { throw "Tag $tag konnte nicht ausgecheckt werden." }
+            } else {
+              if ('${{ github.ref }}' -ne 'refs/heads/main') { throw "Neue Releases nur von main aus (gestartet auf ${{ github.ref }})." }
+              $mode = 'new'
+            }
+          }
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          Write-Host "Modus: $mode, Stand $(git rev-parse --short HEAD)"
 
       - name: Version
         id: version
         shell: pwsh
         run: |
           $tag = '${{ env.RELEASE_TAG }}'
-          if ($tag -and $tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag $tag hat nicht die Form vX.Y.Z" }
           if ($tag -match '^v(\d+\.\d+\.\d+)$') {
             $version = $Matches[1]
           } else {
@@ -56,6 +78,10 @@ jobs:
           }
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Version $version"
+          # The engine reports its version in the app title: keep it in line with the release.
+          $cargo = Get-Content engine/Cargo.toml -Raw
+          $cargo = [regex]::new('(?m)^version = ".*"$').Replace($cargo, "version = `"$version`"", 1)
+          [IO.File]::WriteAllText("$PWD/engine/Cargo.toml", $cargo)
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -163,14 +189,25 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
+      - name: Create tag
+        if: steps.mode.outputs.mode == 'new'
+        shell: pwsh
+        run: |
+          # Tags pushed with GITHUB_TOKEN do not start this workflow again.
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a '${{ env.RELEASE_TAG }}' -m 'Partferry ${{ steps.version.outputs.version }}' '${{ github.sha }}'
+          git push origin 'refs/tags/${{ env.RELEASE_TAG }}'
+          if ($LASTEXITCODE -ne 0) { throw 'Tag konnte nicht angelegt werden.' }
+
       - name: GitHub release
         if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Partferry ${{ steps.version.outputs.version }}
-          # New releases from a tag push start as a draft; a manual rebuild keeps the existing state.
-          draft: ${{ github.event_name == 'push' }}
+          # New releases start as a draft; a rebuild keeps the existing state.
+          draft: ${{ steps.mode.outputs.mode != 'rebuild' }}
           overwrite_files: true
           generate_release_notes: true
           files: |
