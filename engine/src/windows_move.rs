@@ -291,7 +291,14 @@ fn crash_hook() -> Option<CrashAfter> {
     Some(CrashAfter { after, torn_write: true })
 }
 
+/// Receives `(bytes done, total bytes)` after every checkpoint of the copy.
+pub type Progress<'a> = &'a mut dyn FnMut(u64, u64);
+
 pub fn move_partition(req: MoveRequest) -> Result<MoveOutcome, String> {
+    move_partition_with_progress(req, &mut |_, _| {})
+}
+
+pub fn move_partition_with_progress(req: MoveRequest, progress: Progress) -> Result<MoveOutcome, String> {
     let journal_path = Path::new(&req.journal_path);
     if Journal::load(journal_path).map_err(err)?.is_some() {
         return Err("Es gibt eine unterbrochene Verschiebung. Bitte zuerst fortsetzen.".into());
@@ -365,11 +372,15 @@ pub fn move_partition(req: MoveRequest) -> Result<MoveOutcome, String> {
     journal.save(journal_path).map_err(err)?;
     drop(lock);
 
-    finish(disk, journal, journal_path)
+    finish(disk, journal, journal_path, progress)
 }
 
 /// Continue an interrupted move. Returns `None` if there is no journal.
 pub fn resume(journal_path: &str) -> Result<Option<MoveOutcome>, String> {
+    resume_with_progress(journal_path, &mut |_, _| {})
+}
+
+pub fn resume_with_progress(journal_path: &str, progress: Progress) -> Result<Option<MoveOutcome>, String> {
     let path = Path::new(journal_path);
     let Some(mut journal) = Journal::load(path).map_err(err)? else { return Ok(None) };
     let _quiet = ErrorModeGuard::new();
@@ -429,18 +440,26 @@ pub fn resume(journal_path: &str) -> Result<Option<MoveOutcome>, String> {
             )
         }
     }
-    finish(disk, journal, path).map(Some)
+    finish(disk, journal, path, progress).map(Some)
 }
 
-fn finish(mut disk: PhysicalDisk, mut journal: Journal, path: &Path) -> Result<MoveOutcome, String> {
+fn finish(
+    mut disk: PhysicalDisk,
+    mut journal: Journal,
+    path: &Path,
+    progress: Progress,
+) -> Result<MoveOutcome, String> {
     let plan = journal.plan;
     let mut notes = Vec::new();
 
     if journal.state == MoveState::Copying {
         let resume_from = journal.done;
+        progress(resume_from, plan.size);
         let mut checkpoint = |done: u64| -> io::Result<()> {
             journal.done = done;
-            journal.save(path)
+            journal.save(path)?;
+            progress(done, plan.size);
+            Ok(())
         };
         match copy_range(&mut disk, &plan, resume_from, &mut checkpoint, crash_hook()) {
             Ok(()) => {}

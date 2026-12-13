@@ -167,6 +167,46 @@ mod boot {
         Ok(Context { plan, plan_path, journal, test_mode: false })
     }
 
+    /// Progress bar on one console line (redrawn with `\r`, at most every 300 ms).
+    struct ProgressBar {
+        start: std::time::Instant,
+        last: Option<std::time::Instant>,
+        line: String,
+        resumed_from: Option<u64>,
+    }
+
+    impl ProgressBar {
+        fn new() -> Self {
+            Self { start: std::time::Instant::now(), last: None, line: String::new(), resumed_from: None }
+        }
+
+        fn update(&mut self, done: u64, total: u64) {
+            // Speed and remaining time refer to what this run copied (a resumed move starts later).
+            let now = std::time::Instant::now();
+            if self.resumed_from.is_none() {
+                self.start = now; // measure from the first copied chunk, not from locking etc.
+            }
+            let base = *self.resumed_from.get_or_insert(done);
+            if done < total && self.last.is_some_and(|l| now.duration_since(l).as_millis() < 300) {
+                return;
+            }
+            self.last = Some(now);
+            let elapsed = now.duration_since(self.start).as_secs_f64();
+            let shown = partferry_engine::mover::progress_line(done, total, done - base, elapsed);
+            // Pad so a shorter line fully overwrites the previous one.
+            print!("\r  {shown:<w$}", w = self.line.len());
+            let _ = std::io::stdout().flush();
+            self.line = shown;
+        }
+
+        fn finish(&mut self) {
+            if !self.line.is_empty() {
+                println!();
+                log_line(format!("  {}", self.line));
+            }
+        }
+    }
+
     fn read_plan(path: &Path) -> Result<BootPlan, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let plan: BootPlan = serde_json::from_str(&text).map_err(|e| format!("Boot-Plan ungültig: {e}"))?;
@@ -210,7 +250,9 @@ mod boot {
 
         if Journal::load(&ctx.journal).map_err(|e| e.to_string())?.is_some() {
             say!("Unterbrochene Verschiebung gefunden, wird fortgesetzt …");
-            let outcome = partferry_engine::windows_move::resume(&journal)?;
+            let mut bar = ProgressBar::new();
+            let outcome = partferry_engine::windows_move::resume_with_progress(&journal, &mut |d, t| bar.update(d, t))?;
+            bar.finish();
             let msg = outcome.map(|o| o.notes.join("; ")).unwrap_or_default();
             result.steps.push(BootStepResult {
                 description: "Unterbrochene Verschiebung fortsetzen".into(),
@@ -246,7 +288,10 @@ mod boot {
                 "journalPath": journal, "reenableWinre": false
             }))
             .map_err(|e| e.to_string())?;
-            match partferry_engine::windows_move::move_partition(req) {
+            let mut bar = ProgressBar::new();
+            let moved = partferry_engine::windows_move::move_partition_with_progress(req, &mut |d, t| bar.update(d, t));
+            bar.finish();
+            match moved {
                 Ok(o) => {
                     say!("  fertig: {}", o.notes.join("; "));
                     result.steps.push(BootStepResult { description, ok: true, message: o.notes.join("; ") });
