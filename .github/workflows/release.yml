@@ -1,7 +1,11 @@
 name: Release
 
-# Tag push (v1.2.3) → build, sign (if configured), installer + portable ZIP, GitHub release.
-# Pull requests touching the packaging and manual runs only build and upload the artifacts.
+# Tag push (v1.2.3) → build, sign (if configured), installer + portable ZIP, GitHub release draft.
+# Manual run with "tag" → rebuild that release (e.g. after fixing signing) and attach the files.
+# Pull requests touching the packaging and manual runs without tag only build and upload artifacts.
+#
+# The job runs in the GitHub environment "release", so Azure always sees the same OIDC subject
+# (repo:…:environment:release) – one federated credential covers every tag and pull request.
 on:
   push:
     tags: ['v*']
@@ -12,6 +16,11 @@ on:
       - app/Partferry.App/**
       - .github/workflows/release.yml
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Bestehendes Release neu bauen und Dateien anhängen (z. B. v1.0.0); leer = nur Testpaket'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -19,22 +28,27 @@ permissions:
 jobs:
   package:
     runs-on: windows-latest
+    environment: release
     permissions:
       contents: write   # create the GitHub release on tags
       id-token: write   # OIDC login for Azure Artifact Signing
     env:
       # Signing runs only when the Azure secrets/variables are configured (see docs/RELEASE.md).
-      # The Azure federated credentials cover tags and pull requests; manual runs build unsigned test packages.
-      SIGNING_ENABLED: ${{ secrets.AZURE_CLIENT_ID != '' && vars.ARTIFACT_SIGNING_ENDPOINT != '' && (github.ref_type == 'tag' || github.event_name == 'pull_request') }}
+      SIGNING_ENABLED: ${{ secrets.AZURE_CLIENT_ID != '' && vars.ARTIFACT_SIGNING_ENDPOINT != '' }}
+      # Release to publish: the pushed tag, or the tag given for a manual rebuild.
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG || github.ref }}
 
       - name: Version
         id: version
         shell: pwsh
         run: |
-          $ref = '${{ github.ref_name }}'
-          if ('${{ github.ref_type }}' -eq 'tag' -and $ref -match '^v(\d+\.\d+\.\d+)$') {
+          $tag = '${{ env.RELEASE_TAG }}'
+          if ($tag -and $tag -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag $tag hat nicht die Form vX.Y.Z" }
+          if ($tag -match '^v(\d+\.\d+\.\d+)$') {
             $version = $Matches[1]
           } else {
             $base = (Select-String -Path engine/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
@@ -68,8 +82,8 @@ jobs:
 
       - name: Azure login (OIDC)
         if: env.SIGNING_ENABLED == 'true'
-        # On pull requests a signing problem must not block the test package; on tags it must.
-        continue-on-error: ${{ github.ref_type != 'tag' }}
+        # For test packages a signing problem must not block the build; for releases it must.
+        continue-on-error: ${{ env.RELEASE_TAG == '' }}
         uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -83,8 +97,8 @@ jobs:
 
       - name: Sign program files
         if: env.SIGNING_ENABLED == 'true'
-        # On pull requests a signing problem must not block the test package; on tags it must.
-        continue-on-error: ${{ github.ref_type != 'tag' }}
+        # For test packages a signing problem must not block the build; for releases it must.
+        continue-on-error: ${{ env.RELEASE_TAG == '' }}
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
@@ -117,8 +131,8 @@ jobs:
 
       - name: Sign installer
         if: env.SIGNING_ENABLED == 'true'
-        # On pull requests a signing problem must not block the test package; on tags it must.
-        continue-on-error: ${{ github.ref_type != 'tag' }}
+        # For test packages a signing problem must not block the build; for releases it must.
+        continue-on-error: ${{ env.RELEASE_TAG == '' }}
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
@@ -150,11 +164,14 @@ jobs:
           if-no-files-found: error
 
       - name: GitHub release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           name: Partferry ${{ steps.version.outputs.version }}
-          draft: true
+          # New releases from a tag push start as a draft; a manual rebuild keeps the existing state.
+          draft: ${{ github.event_name == 'push' }}
+          overwrite_files: true
           generate_release_notes: true
           files: |
             dist/Partferry-${{ steps.version.outputs.version }}-Setup-x64.exe
