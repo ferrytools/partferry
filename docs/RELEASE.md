@@ -1,32 +1,32 @@
 # Release erstellen
 
-Ein Release entsteht automatisch, sobald ein Tag `vX.Y.Z` gepusht wird
-(`.github/workflows/release.yml`):
+**Am einfachsten auf GitHub:** *Actions → Release → Run workflow* (Branch `main`), bei
+**tag** die neue Version eintragen, z. B. `v1.0.1`, und starten. Der Workflow
 
-1. Engine (`cargo build --release`), App und Worker werden **self-contained** für x64 gebaut –
-   auf dem Zielrechner muss kein .NET installiert sein.
-2. Programmdateien werden mit **Azure Artifact Signing** signiert (nur wenn eingerichtet, siehe unten).
-3. Installer mit Inno Setup (`installer/partferry.iss`), ebenfalls signiert, plus portable ZIP
-   und `SHA256SUMS.txt`.
-4. Ein **Entwurf** des GitHub-Releases wird angelegt. Er wird erst sichtbar, wenn er auf GitHub
-   veröffentlicht wird.
+1. setzt die Versionsnummer (Engine, App, Worker, Installer),
+2. baut Engine, App und Worker **self-contained** für x64 – auf dem Zielrechner muss kein .NET
+   installiert sein,
+3. signiert alle Programmdateien und den Installer mit **Azure Artifact Signing**,
+4. erstellt Installer (Inno Setup), portables ZIP und `SHA256SUMS.txt`,
+5. legt erst dann den **Tag** an und erstellt einen **Release-Entwurf** mit allen Dateien.
+
+Den Entwurf auf GitHub prüfen und veröffentlichen – fertig. Schlägt ein Schritt fehl (z. B. das
+Signing), entsteht weder Tag noch Release, und der Lauf kann einfach wiederholt werden.
+
+Alternativ startet auch ein lokal gepushter Tag den Workflow:
 
 ```powershell
-# Versionsnummern in engine/Cargo.toml und den .csproj-Dateien vorher anpassen
-git tag v0.4.0
-git push origin v0.4.0
+git tag -a v1.0.1 -m "Partferry 1.0.1"
+git push origin v1.0.1
 ```
-
-Ohne Tag baut der Workflow nur die Pakete und lädt sie als Artefakt hoch: bei Pull Requests
-(mit Änderungen an Installer, App oder Workflow) signiert, bei manuellem Start unsigniert –
-die Verbundanmeldeinformationen in Azure gelten nur für Tags und Pull Requests.
 
 ## Release nachträglich bauen
 
-Ist ein Release-Lauf fehlgeschlagen (z. B. weil das Signing noch nicht eingerichtet war):
-*Actions → Release → Run workflow*, bei **tag** den vorhandenen Tag eintragen (z. B. `v1.0.0`).
-Der Lauf baut genau diesen Stand, signiert ihn und hängt die Dateien an das bestehende Release
-an. Der Tag muss dafür nicht neu gesetzt werden.
+*Run workflow* mit einem **bereits vorhandenen** Tag (z. B. `v1.0.0`) baut genau diesen Stand
+neu, signiert ihn und hängt die Dateien an das bestehende Release an.
+
+Ohne Tag baut der Workflow nur ein Testpaket (Artefakt); bei Pull Requests mit Änderungen an
+Installer, App oder Workflow passiert das automatisch.
 
 ## Code-Signing einrichten (einmalig)
 
