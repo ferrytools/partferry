@@ -127,6 +127,7 @@ public sealed partial class MainWindow : Window
     private void ShowMessage(InfoBarSeverity severity, string title, string message)
     {
         MessageBar.ActionButton = null;
+        MessageBar.Content = null;
         MessageBar.Severity = severity;
         MessageBar.Title = title;
         MessageBar.Message = message;
@@ -585,6 +586,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Shows the move progress from the journal while the worker runs.</summary>
     private async Task WatchProgressAsync(Process process)
     {
+        ProgressBar? bar = null;
+        (ulong Done, DateTime At)? first = null;
         while (!process.HasExited)
         {
             await Task.Delay(500);
@@ -597,9 +600,33 @@ public sealed partial class MainWindow : Window
             {
                 // Journal is being replaced right now; try again.
             }
-            if (journal is not null)
-                MessageBar.Message = $"Verschiebe Partition auf Datenträger {journal.DiskNumber}: {journal.Progress:P0} " +
-                                     $"({ByteSize.Format(journal.Done)} von {ByteSize.Format(journal.Plan.Size)}). Rechner bitte nicht ausschalten.";
+            if (journal is null)
+                continue;
+
+            if (bar is null)
+            {
+                bar = new ProgressBar { Minimum = 0, Maximum = 100, Margin = new Thickness(0, 0, 0, 12) };
+                MessageBar.Content = bar;
+            }
+            bar.Value = journal.Progress * 100;
+
+            // Speed and remaining time from what was copied while we watched.
+            first ??= (journal.Done, DateTime.UtcNow);
+            var seconds = (DateTime.UtcNow - first.Value.At).TotalSeconds;
+            var copied = journal.Done - Math.Min(journal.Done, first.Value.Done);
+            var eta = "";
+            if (seconds >= 2 && copied > 0)
+            {
+                var rate = copied / seconds;
+                var remaining = TimeSpan.FromSeconds((journal.Plan.Size - journal.Done) / rate);
+                eta = $" · {ByteSize.Format((ulong)rate)}/s · noch ca. " +
+                      (remaining.TotalMinutes < 1 ? "1 min" : remaining.TotalHours >= 1
+                          ? $"{(int)remaining.TotalHours} h {remaining.Minutes:00} min"
+                          : $"{Math.Ceiling(remaining.TotalMinutes)} min");
+            }
+            MessageBar.Message = $"Verschiebe Partition auf Datenträger {journal.DiskNumber}: {journal.Progress:P0} " +
+                                 $"({ByteSize.Format(journal.Done)} von {ByteSize.Format(journal.Plan.Size)}){eta}. " +
+                                 "Rechner bitte nicht ausschalten.";
         }
     }
 

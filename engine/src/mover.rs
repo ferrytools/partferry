@@ -163,6 +163,42 @@ pub fn copy_range(
     Ok(())
 }
 
+// ----------------------------------------------------------------- progress
+
+/// One console line for the boot environment, e.g.
+/// `[##########----------]  50 %   12,3 GB von 24,6 GB   180 MB/s   noch ca. 1 min`.
+/// Plain ASCII, because the WinPE console font may lack block characters.
+///
+/// `copied` is what this run copied in `elapsed_secs` (less than `done` after a
+/// resume); speed and remaining time are based on it.
+pub fn progress_line(done: u64, total: u64, copied: u64, elapsed_secs: f64) -> String {
+    const WIDTH: usize = 30;
+    let fraction = if total == 0 { 1.0 } else { (done as f64 / total as f64).clamp(0.0, 1.0) };
+    let filled = (fraction * WIDTH as f64).round() as usize;
+    let bar = format!("{}{}", "#".repeat(filled), "-".repeat(WIDTH - filled));
+    let mut line = format!(
+        "[{bar}] {:>3} %   {} von {}",
+        (fraction * 100.0).floor() as u32,
+        crate::plan::fmt_size(done),
+        crate::plan::fmt_size(total)
+    );
+    if elapsed_secs >= 2.0 && copied > 0 && done < total {
+        let rate = copied as f64 / elapsed_secs;
+        let remaining = (total - done) as f64 / rate;
+        line.push_str(&format!("   {}/s   noch ca. {}", crate::plan::fmt_size(rate as u64), fmt_duration(remaining)));
+    }
+    line
+}
+
+fn fmt_duration(secs: f64) -> String {
+    let s = secs.ceil() as u64;
+    match s {
+        0..=59 => "1 min".to_string(),
+        60..=3599 => format!("{} min", s.div_ceil(60)),
+        _ => format!("{} h {:02} min", s / 3600, (s % 3600).div_ceil(60).min(59)),
+    }
+}
+
 // ------------------------------------------------------------------ journal
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +447,23 @@ mod tests {
         copy_range(&mut disk, &plan, 0, &mut |_| Ok(()), None).unwrap();
         copy_range(&mut disk, &plan, plan.size, &mut |_| panic!("no checkpoint expected"), None).unwrap();
         assert_eq!(&disk.0[..8192], &data[..]);
+    }
+
+    #[test]
+    fn progress_line_formats() {
+        let l = progress_line(0, 100 * MIB, 0, 0.0);
+        assert!(l.starts_with("[------------------------------]   0 %"), "{l}");
+        let l = progress_line(50 * MIB, 100 * MIB, 50 * MIB, 10.0);
+        assert!(l.contains("###############---------------"), "{l}");
+        assert!(l.contains(" 50 %") && l.contains("50,0 MB von 100 MB") && l.contains("5,0 MB/s"), "{l}");
+        assert!(l.contains("noch ca. 1 min"), "{l}");
+        let l = progress_line(1 << 30, 200 << 30, 1 << 30, 60.0);
+        assert!(l.contains("noch ca. 3 h"), "{l}");
+        let l = progress_line(100 * MIB, 100 * MIB, 100 * MIB, 10.0);
+        // Resumed at 80 MB: speed from the 10 MB copied in this run.
+        let l2 = progress_line(90 * MIB, 100 * MIB, 10 * MIB, 10.0);
+        assert!(l2.contains(" 90 %") && l2.contains("1,0 MB/s"), "{l2}");
+        assert!(l.contains("100 %") && !l.contains("noch"), "{l}");
     }
 
     #[test]
